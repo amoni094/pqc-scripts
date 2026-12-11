@@ -97,7 +97,11 @@ if [[ -z "$ossl" ]] || ! printf '%s\n' "3.5.0" "$ossl" | sort -V | head -n 1 | g
   exit 2
 fi
 
-CURVES="curves = X25519MLKEM768:X25519:P-256"
+case "${PQC_PROFILE:-hybrid}" in
+  cnsa2) CURVES="curves = SecP384r1MLKEM1024:X25519MLKEM768:X25519:P-256" ;;
+  bsi) CURVES="curves = SecP256r1MLKEM768:X25519MLKEM768:SecP384r1MLKEM1024:X25519:P-256" ;;
+  *) CURVES="curves = X25519MLKEM768:X25519:P-256" ;;
+esac
 CURLRC="$(target_home)/.curlrc"
 OWNER="$(target_user)"
 
@@ -135,6 +139,11 @@ mv -f "$tmp" "$CURLRC"
 chmod 600 "$CURLRC" 2>/dev/null || true
 if [[ "${EUID:-$(id -u)}" -eq 0 && "$OWNER" != "root" ]]; then
   chown "$OWNER:" "$CURLRC" 2>/dev/null || chown "$OWNER" "$CURLRC" 2>/dev/null || true
+fi
+if grep -Eiq 'X25519Kyber768Draft00|x25519_kyber768' "$CURLRC" 2>/dev/null || \
+   grep -Ei 'kyber768' "$CURLRC" 2>/dev/null | grep -Eiv 'mlkem|ML-KEM' | grep -Eq .; then
+  echo "BUG: Draft Kyber name in generated config — this is a script error, not a user error. Please report at https://github.com/amoni094/pqc-scripts/issues" >&2
+  exit 1
 fi
 echo "Updated $CURLRC (for $CURL_BIN)" >&2
 status applied "set ~/.curlrc curves (OpenSSL $ossl)"

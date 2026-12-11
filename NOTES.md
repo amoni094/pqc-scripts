@@ -22,3 +22,14 @@ High and medium issues from two adversarial passes were fixed in the scripts. Le
 - Thunderbird `security.tls.version.min=3` still allows TLS 1.2 mail servers (intentional).
 - `chmod 700` on an existing `~/.ssh` does not change ownership; a pre-existing world-writable dir is only mode-tightened.
 - Windows sibling/Common downloads now use unique temp names; a crash before `finally` can still leave a `%TEMP%\\tmpXXXX` file.
+
+## Research notes (Dec 2026)
+
+- Side-channel attacks on ML-KEM: NN SCA on power traces recovers secrets/messages (SECRYPT 2024, PLOS ONE doi:10.1371/journal.pone.0358974). Physical access required; no OS config mitigates this.
+- CRQC timeline: GRI 2024 expert survey; ~34% chance RSA-2048 breakable in 10 years (optimistic); no consensus date. NIST/NSA policy dates (2030, 2035) are migration deadlines.
+- AMD SME/SEV, Intel TME: check `/proc/cpuinfo` for `sme`/`sev`/`tme` flags; enabling requires BIOS/kernel cmdline; not a userspace toggle; not auto-applied by these scripts.
+- Kernel Spectre/Meltdown/MDS mitigations: `/sys/devices/system/cpu/vulnerabilities/*`. SMT-off reduces local cache leakage (some NN SCA paths) but is a large perf hit; not auto-applied.
+- State-actor HNDL: NSA publicly states adversaries are harvesting encrypted traffic now; no public named foreign program.
+- AI phishing: bypasses crypto entirely; PQC does not bind user trust decisions.
+- ML attacks on lattices (SALSA, PICANTE, SALSA VERDE): do not threaten NIST ML-KEM parameters per authors; sparse small-secret academic attacks only.
+- AI-assisted exploit generation: raises PQC implementation bug rates; mitigation is patch hygiene not config.

@@ -6,17 +6,71 @@ $ErrorActionPreference = 'Stop'
 
 if (-not (Test-Path variable:PqcDryRun)) { $script:PqcDryRun = $false }
 if (-not (Test-Path variable:PqcVerbose)) { $script:PqcVerbose = $false }
+if (-not (Test-Path variable:PqcProfile)) { $script:PqcProfile = 'hybrid' }
 if ($env:PQC_DRY_RUN -eq '1') { $script:PqcDryRun = $true }
 if ($env:PQC_VERBOSE -eq '1') { $script:PqcVerbose = $true }
+if ($env:PQC_PROFILE) { $script:PqcProfile = $env:PQC_PROFILE }
 
 function Parse-PqcArgs {
     param([object[]]$Argv)
-    foreach ($a in @($Argv)) {
-        switch -Regex ("$a") {
+    $arr = @($Argv)
+    for ($i = 0; $i -lt $arr.Count; $i++) {
+        $a = [string]$arr[$i]
+        switch -Regex ($a) {
             '^--dry-run$|^-n$' { $script:PqcDryRun = $true }
             '^--verbose$|^-v$' { $script:PqcVerbose = $true }
+            '^--profile=(.+)$' { $script:PqcProfile = $Matches[1] }
+            '^--profile$' {
+                if ($i + 1 -ge $arr.Count) { throw 'missing --profile value' }
+                $i++
+                $script:PqcProfile = [string]$arr[$i]
+            }
         }
     }
+    if ($script:PqcProfile -notin @('hybrid', 'cnsa2', 'bsi')) {
+        throw "invalid --profile: $($script:PqcProfile) (use hybrid|cnsa2|bsi)"
+    }
+    $env:PQC_PROFILE = $script:PqcProfile
+}
+
+function Get-PqcTlsGroups {
+    switch ($script:PqcProfile) {
+        'cnsa2' { return 'SecP384r1MLKEM1024:X25519MLKEM768:X25519:P-256' }
+        'bsi' { return 'SecP256r1MLKEM768:X25519MLKEM768:SecP384r1MLKEM1024:X25519:P-256' }
+        default { return 'X25519MLKEM768:X25519:P-256' }
+    }
+}
+
+function Assert-PqcNoDraftKyber {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return }
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item -or $item.PSIsContainer) { return }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+    $t = Get-Content -LiteralPath $Path -Raw -ErrorAction SilentlyContinue
+    if (-not $t) { return }
+    if ($t -match 'X25519Kyber768Draft00|x25519_kyber768' -or ($t -match '(?i)kyber768' -and $t -notmatch '(?i)mlkem')) {
+        Write-Error 'BUG: Draft Kyber name in generated config — this is a script error, not a user error. Please report at https://github.com/amoni094/pqc-scripts/issues'
+        exit 1
+    }
+}
+
+function Write-PqcProxyWarning {
+    $hits = New-Object System.Collections.Generic.List[string]
+    foreach ($n in @('https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 'ALL_PROXY', 'all_proxy')) {
+        $ev = [Environment]::GetEnvironmentVariable($n)
+        if (-not [string]::IsNullOrWhiteSpace($ev)) { [void]$hits.Add($n) }
+    }
+    try {
+        $wp = & netsh winhttp show proxy 2>$null | Out-String
+        if ($wp -and ($wp -notmatch 'Direct access') -and ($wp -match 'Proxy Server')) { [void]$hits.Add('winhttp') }
+    } catch { }
+    if ($hits.Count -eq 0) { return }
+    Write-Host '*** PROXY DETECTED ***'
+    Write-Host 'A network proxy is configured. If it performs TLS inspection (Zscaler, Palo Alto, Netskope, etc.)'
+    Write-Host 'PQC key exchange stops at the proxy and does NOT protect your traffic end-to-end.'
+    Write-Host 'Confirm with your network admin whether TLS inspection is active.'
 }
 
 function Write-PqcLog {

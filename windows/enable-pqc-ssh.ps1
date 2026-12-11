@@ -141,6 +141,15 @@ function Set-SshKex {
         $out.Add($kexLine)
     }
     [System.IO.File]::WriteAllLines($File, [string[]]$out.ToArray(), $utf8)
+    if (Get-Command Assert-PqcNoDraftKyber -ErrorAction SilentlyContinue) {
+        Assert-PqcNoDraftKyber $File
+    } else {
+        $t = Get-Content -LiteralPath $File -Raw -ErrorAction SilentlyContinue
+        if ($t -and ($t -match 'X25519Kyber768Draft00|x25519_kyber768' -or ($t -match '(?i)kyber768' -and $t -notmatch '(?i)mlkem'))) {
+            Write-Error 'BUG: Draft Kyber name in generated config — this is a script error, not a user error. Please report at https://github.com/amoni094/pqc-scripts/issues'
+            exit 1
+        }
+    }
     Write-Host "Updated $File"
 }
 

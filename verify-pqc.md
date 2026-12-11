@@ -64,3 +64,64 @@ Same three prefs as Firefox. Confirm `user.js` in the profile that actually has 
 ## Email bodies
 
 None of these scripts wrap message content. S/MIME and OpenPGP are separate.
+
+## Automated verification
+
+Read-only audits (no writes):
+
+- `enterprise/linux/check-pqc-status.sh`, `enterprise/macos/check-pqc-status.sh`, `enterprise/windows/check-pqc-status.ps1`
+  - `--format json|human|siem|sarif|cyclonedx` (default json)
+  - `--profile hybrid|cnsa2|bsi`
+- `linux/check-crypto-inventory.sh`, `macos/check-crypto-inventory.sh`, `windows/check-crypto-inventory.ps1`
+  - `--format json|human|sarif|cyclonedx`
+
+SARIF is OASIS 2.1.0. CycloneDX CBOM is spec 1.5 (`type: cryptographic-asset`).
+
+## Compliance profiles
+
+- **hybrid** (default): IETF/browser X25519MLKEM768 / ML-KEM-768 is PASS.
+- **cnsa2**: ML-KEM-1024 / SecP384r1MLKEM1024 is PASS; X25519MLKEM768 is WARN (not fully CNSA 2.0); AES-256 required.
+- **bsi**: PASS if any of X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024.
+
+## TLS live probe
+
+`check-pqc-status` runs a 5s-capped probe:
+
+```
+echo | openssl s_client -connect pq.cloudflareresearch.com:443 -groups X25519MLKEM768:X25519
+```
+
+Expected negotiated group:
+
+- hybrid: `X25519MLKEM768`
+- bsi: `X25519MLKEM768` or `SecP256r1MLKEM768` or `SecP384r1MLKEM1024`
+- cnsa2: `SecP384r1MLKEM1024` preferred; hybrid still common on the public web
+
+Missing openssl, timeout, or offline → SKIP, not FAIL.
+
+## What PQC does NOT cover
+
+- Already-harvested traffic (HNDL): classical sessions recorded earlier stay decryptable later
+- TLS 1.2: no hybrid KEM
+- Auth certs (RSA/ECDSA): not harvest-now; ML-DSA not in WebPKI
+- Email body (S/MIME, OpenPGP)
+- Data at rest
+- VPNs (WireGuard remains X25519 unless Rosenpass)
+- Firmware / Secure Boot signing
+- AI-assisted phishing: crypto does not bind the user's trust decision
+
+## Known CVEs in PQC implementations
+
+| ID | One line | Patch status |
+|----|----------|----------------|
+| KyberSlash | Division timing in Kyber/ML-KEM reference-class code | Patched in ml-kem 0.3.7+ and major libraries by 2025 |
+| CVE-2024-37880 | Kyber ref impl timing with LLVM Clang 18.x | Patched (pq-crystals/kyber) |
+| CVE-2026-10097 | ML-KEM-1024 AVX2 implicit-rejection bug (wolfSSL) | Patched upstream |
+| CVE-2026-22705 | ML-DSA RustCrypto division timing | Patched in ml-dsa 0.11.0+ |
+| CVE-2025-15469 | openssl dgst 16MB truncation on 3.5–3.6 | Patched in 3.5.5+ / 3.6.1+ |
+
+These scripts do not vendor crypto code; keep OS/library packages updated.
+
+## CRQC timeline uncertainty
+
+GRI 2024 expert survey: roughly 34% chance RSA-2048 is breakable within 10 years (optimistic tail). NIST IR 8547 and NSA CNSA 2.0 (2030 target) are **migration deadlines**, not a consensus CRQC date. There is no agreed “Q-day”.

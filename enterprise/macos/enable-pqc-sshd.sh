@@ -86,6 +86,25 @@ if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
   exit 1
 fi
 
+ensure_ed25519_host_key() {
+  local key=/etc/ssh/ssh_host_ed25519_key
+  if [[ -f "$key" && -f "${key}.pub" ]]; then
+    echo "Ed25519 host key already present at $key" >&2
+    return 0
+  fi
+  if [[ "$PQC_DRY_RUN" == "1" ]]; then
+    echo "Dry-run: would generate $key" >&2
+    return 0
+  fi
+  if ! command -v ssh-keygen >/dev/null 2>&1; then
+    echo "ssh-keygen not found; skip Ed25519 host key generation" >&2
+    return 0
+  fi
+  ssh-keygen -t ed25519 -f "$key" -N '' -q
+  echo "Generated $key" >&2
+}
+ensure_ed25519_host_key
+
 if [[ -L "$SSHD_CONFIG" ]]; then
   echo "Refusing to write through symlink: $SSHD_CONFIG" >&2
   status failed "sshd_config is a symlink"

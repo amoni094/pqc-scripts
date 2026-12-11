@@ -1,363 +1,639 @@
 #!/usr/bin/env bash
-# READ-ONLY PQC audit. No writes, no sudo required.
-# Usage: check-pqc-status.sh [--json|--human|--siem]
-# Exit: 0=all pass, 1=any fail, 2=partial (skip without fail)
+# Read-only PQC posture audit. No writes. No sudo required.
+# Usage: check-pqc-status.sh [--format json|human|siem|sarif|cyclonedx]
+#                            [--profile hybrid|cnsa2|bsi]
+#                            [--json|--human|--siem]
+# Exit: 0 all pass, 1 any fail, 2 partial (skip/warn without fail)
 set -euo pipefail
 
-MODE="json"
-for a in "$@"; do
-  case "$a" in
-    --json) MODE="json" ;;
-    --human) MODE="human" ;;
-    --siem) MODE="siem" ;;
-    -h|--help)
-      printf '%s\n' "Usage: $0 [--json|--human|--siem]"
-      exit 0
-      ;;
-    *)
-      echo "Unknown argument: $a" >&2
-      exit 1
-      ;;
+SCRIPT_VERSION='2.1.0'
+MODE=json
+PROFILE=hybrid
+
+usage() {
+  cat <<'EOF'
+Usage: check-pqc-status.sh [--format json|human|siem|sarif|cyclonedx]
+                           [--profile hybrid|cnsa2|bsi]
+                           [--json|--human|--siem]
+  hybrid (default): X25519MLKEM768 / ML-KEM-768 (IETF/browser)
+  cnsa2: ML-KEM-1024 required; X25519MLKEM768 is WARN; AES-256 required
+  bsi: X25519MLKEM768 or SecP256r1MLKEM768 or SecP384r1MLKEM1024
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --help|-h) usage; exit 0 ;;
+    --json) MODE=json; shift ;;
+    --human) MODE=human; shift ;;
+    --siem) MODE=siem; shift ;;
+    --format)
+      [[ $# -ge 2 ]] || { echo "missing --format value" >&2; exit 1; }
+      MODE="$2"; shift 2 ;;
+    --format=*) MODE="${1#*=}"; shift ;;
+    --profile)
+      [[ $# -ge 2 ]] || { echo "missing --profile value" >&2; exit 1; }
+      PROFILE="$2"; shift 2 ;;
+    --profile=*) PROFILE="${1#*=}"; shift ;;
+    *) echo "unknown argument: $1" >&2; usage >&2; exit 1 ;;
   esac
 done
 
+case "$MODE" in
+  json|human|siem|sarif|cyclonedx) ;;
+  *) echo "invalid --format: $MODE" >&2; exit 1 ;;
+esac
+case "$PROFILE" in
+  hybrid|cnsa2|bsi) ;;
+  *) echo "invalid --profile: $PROFILE" >&2; exit 1 ;;
+esac
+
 json_esc() {
-  local s=${1-}
-  local i c out=""
-  local -i n=${#s}
-  for ((i = 0; i < n; i++)); do
+  local s=$1 out="" i c hex
+  local -i n=${#s} i=0
+  while (( i < n )); do
     c=${s:i:1}
     case "$c" in
-      \\) out+='\\' ;;
-      \") out+='\"' ;;
+      $'\\') out+='\\' ;;
+      '"') out+='\"' ;;
       $'\n') out+='\n' ;;
       $'\r') out+='\r' ;;
       $'\t') out+='\t' ;;
-      *) out+="$c" ;;
+      *)
+        printf -v hex '%d' "'$c"
+        if (( hex < 32 )); then
+          printf -v out '%s\\u%04x' "$out" "$hex"
+        else
+          out+="$c"
+        fi
+        ;;
     esac
+    i+=1
   done
   printf '%s' "$out"
 }
 
+sanitize_detail() {
+  printf '%s' "${1-}" | tr '\t\n\r' '   '
+}
+
 declare -A ST DETAIL
-KEYS=(chrome firefox edge thunderbird openssl ssh_client ssh_server proxy)
+KEYS=(chrome firefox edge thunderbird openssl ssh_client ssh_server proxy draft_names ssh_host_keys ssh_user_keys tls_live_probe)
 
 set_check() {
-  ST["$1"]="$2"
-  DETAIL["$1"]="$3"
+  ST[$1]=$2
+  DETAIL[$1]=$(sanitize_detail "${3-}")
 }
 
 readable_file() {
-  [[ -e "$1" && ! -L "$1" && -f "$1" && -r "$1" ]]
+  local f=$1
+  [[ -n "$f" && -e "$f" && -f "$f" && ! -L "$f" && -r "$f" ]]
 }
 
-first_pqc_token() {
-  local list=${1-}
-  list=${list%%,*}
-  list=${list%%:*}
-  list=${list// /}
-  case "$list" in
-    *mlkem*|*MLKEM*|*sntrup*|*kyber*|*Kyber*) return 0 ;;
-    *) return 1 ;;
+json_true_pref() {
+  grep -Eq "\"${2}\"[[:space:]]*:[[:space:]]*true" "$1" 2>/dev/null
+}
+
+rule_id_of() {
+  printf 'pqc/%s' "${1//_/-}"
+}
+
+check_chrome() {
+  local f=/etc/opt/chrome/policies/managed/pqc.json
+  if ! readable_file "$f"; then set_check chrome skip "policy file not present or unreadable"; return; fi
+  if json_true_pref "$f" PostQuantumKeyAgreementEnabled; then
+    set_check chrome pass "PostQuantumKeyAgreementEnabled=true"
+  else
+    set_check chrome fail "PostQuantumKeyAgreementEnabled not true in $f"
+  fi
+}
+
+check_edge() {
+  local f=/etc/opt/edge/policies/managed/pqc.json
+  if ! readable_file "$f"; then set_check edge skip "policy file not present or unreadable"; return; fi
+  if json_true_pref "$f" PostQuantumKeyAgreementEnabled; then
+    set_check edge pass "PostQuantumKeyAgreementEnabled=true"
+  else
+    set_check edge fail "PostQuantumKeyAgreementEnabled not true in $f"
+  fi
+}
+
+check_firefox() {
+  local f=/etc/firefox/policies/policies.json
+  if ! readable_file "$f"; then set_check firefox skip "policies.json not present or unreadable"; return; fi
+  if grep -Eq '"security.tls.enable_kyber"[[:space:]]*:[[:space:]]*true' "$f" \
+     && grep -Eq '"security.tls.version.min"[[:space:]]*:[[:space:]]*3' "$f"; then
+    set_check firefox pass "enable_kyber=true and TLS min=1.3"
+  else
+    set_check firefox fail "kyber/TLS min prefs not both set true/3"
+  fi
+}
+
+check_thunderbird() {
+  local f=/etc/thunderbird/policies/policies.json
+  if ! readable_file "$f"; then set_check thunderbird skip "policies.json not present or unreadable"; return; fi
+  if grep -Eq '"security.tls.enable_kyber"[[:space:]]*:[[:space:]]*true' "$f"; then
+    set_check thunderbird pass "enable_kyber=true"
+  else
+    set_check thunderbird fail "enable_kyber not true"
+  fi
+}
+
+_has_token() {
+  printf '%s' "$1" | grep -Fqi -- "$2"
+}
+
+_aes256_ok() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl ciphers -v 'AES256' 2>/dev/null | grep -q . && return 0
+  fi
+  return 1
+}
+
+check_openssl() {
+  if ! command -v openssl >/dev/null 2>&1; then
+    set_check openssl skip "openssl not in PATH"; return
+  fi
+  local groups=""
+  groups=$(openssl list -public-key-algorithms 2>/dev/null || true)
+  groups+=$'\n'
+  groups+=$(openssl list -kem-algorithms 2>/dev/null || true)
+  groups+=$'\n'
+  groups+=$(openssl ecparam -list_curves 2>/dev/null || true)
+  local has768=0 has1024=0 hasp256=0 hasp384=0
+  _has_token "$groups" X25519MLKEM768 && has768=1
+  _has_token "$groups" ML-KEM-1024 && has1024=1
+  _has_token "$groups" MLKEM1024 && has1024=1
+  _has_token "$groups" SecP384r1MLKEM1024 && hasp384=1
+  _has_token "$groups" SecP256r1MLKEM768 && hasp256=1
+  local aes=0
+  _aes256_ok && aes=1
+
+  case "$PROFILE" in
+    cnsa2)
+      if (( has1024 || hasp384 )); then
+        if (( aes )); then
+          set_check openssl pass "ML-KEM-1024/SecP384r1MLKEM1024 present; AES-256 available (cnsa2)"
+        else
+          set_check openssl warn "ML-KEM-1024 present but AES-256 not confirmed (cnsa2 requires AES-256)"
+        fi
+      elif (( has768 )); then
+        set_check openssl warn "X25519MLKEM768 is not fully CNSA 2.0; ML-KEM-1024 required"
+      else
+        set_check openssl fail "no ML-KEM-1024 or X25519MLKEM768 (cnsa2)"
+      fi
+      ;;
+    bsi)
+      if (( has768 || hasp256 || hasp384 )); then
+        set_check openssl pass "BSI group present (X25519MLKEM768/SecP256r1MLKEM768/SecP384r1MLKEM1024)"
+      else
+        set_check openssl fail "no BSI-accepted hybrid ML-KEM group"
+      fi
+      ;;
+    *)
+      if (( has768 )); then
+        set_check openssl pass "X25519MLKEM768 present"
+      else
+        set_check openssl fail "X25519MLKEM768 not listed"
+      fi
+      ;;
   esac
 }
 
-chrome_ver=""
-if command -v google-chrome >/dev/null 2>&1; then
-  chrome_ver="$(google-chrome --version 2>/dev/null | sed -n 's/.*Chrome[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
-elif command -v google-chrome-stable >/dev/null 2>&1; then
-  chrome_ver="$(google-chrome-stable --version 2>/dev/null | sed -n 's/.*Chrome[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
-fi
+_ssh_has_pqc_kex() {
+  local blob=$1
+  printf '%s' "$blob" | grep -Eq 'mlkem768x25519-sha256|sntrup761x25519-sha512'
+}
 
-chrome_policy=0
-shopt -s nullglob
-for f in /etc/opt/chrome/policies/managed/*.json /etc/opt/chrome/policies/managed/*.JSON; do
-  if readable_file "$f" && grep -q 'PostQuantumKeyAgreementEnabled' "$f" 2>/dev/null; then
-    if grep -Eiq '"PostQuantumKeyAgreementEnabled"[[:space:]]*:[[:space:]]*(true|1)' "$f" 2>/dev/null; then
-      chrome_policy=1
-      break
+check_ssh_client() {
+  if ! command -v ssh >/dev/null 2>&1; then
+    set_check ssh_client skip "ssh not in PATH"; return
+  fi
+  local q
+  q=$(ssh -Q kex 2>/dev/null || true)
+  local cfg=""
+  readable_file "${HOME}/.ssh/config" && cfg=$(cat -- "${HOME}/.ssh/config" 2>/dev/null || true)
+  if _ssh_has_pqc_kex "$q" || _ssh_has_pqc_kex "$cfg"; then
+    set_check ssh_client pass "PQC KEX offered or configured"
+  else
+    set_check ssh_client fail "no mlkem/sntrup KEX in ssh -Q or ~/.ssh/config"
+  fi
+}
+
+check_ssh_server() {
+  local f=/etc/ssh/sshd_config
+  if ! readable_file "$f"; then
+    set_check ssh_server skip "sshd_config not readable"; return
+  fi
+  local blob
+  blob=$(cat -- "$f" 2>/dev/null || true)
+  if [[ -d /etc/ssh/sshd_config.d ]]; then
+    local d
+    for d in /etc/ssh/sshd_config.d/*; do
+      readable_file "$d" || continue
+      blob+=$'\n'
+      blob+=$(cat -- "$d" 2>/dev/null || true)
+    done
+  fi
+  if _ssh_has_pqc_kex "$blob"; then
+    set_check ssh_server pass "PQC KexAlgorithms in sshd_config"
+  else
+    set_check ssh_server fail "no mlkem/sntrup in sshd_config"
+  fi
+}
+
+check_proxy() {
+  local hits=()
+  local v
+  for v in https_proxy HTTPS_PROXY http_proxy HTTP_PROXY ALL_PROXY all_proxy; do
+    if [[ -n "${!v-}" ]]; then hits+=("$v"); fi
+  done
+  if command -v gsettings >/dev/null 2>&1; then
+    local gh
+    gh=$(gsettings get org.gnome.system.proxy.https host 2>/dev/null || true)
+    gh=${gh#\'}; gh=${gh%\'}
+    if [[ -n "$gh" && "$gh" != "''" && "$gh" != '""' ]]; then hits+=("gsettings:$gh"); fi
+  fi
+  if ((${#hits[@]})); then
+    set_check proxy fail "proxy configured (${hits[*]}); TLS inspection would terminate PQC"
+  else
+    set_check proxy pass "no proxy environment detected"
+  fi
+}
+
+_file_has_draft_kyber() {
+  local f=$1
+  readable_file "$f" || return 1
+  if grep -Eiq 'X25519Kyber768Draft00|x25519_kyber768' "$f" 2>/dev/null; then
+    return 0
+  fi
+  if grep -Eiq 'kyber768|[Kk]yber' "$f" 2>/dev/null; then
+    if grep -Ei 'kyber768|[Kk]yber' "$f" 2>/dev/null | grep -Eiv 'mlkem|ML-KEM' | grep -Eq .; then
+      return 0
     fi
   fi
-done
-shopt -u nullglob
-
-if [[ -z "$chrome_ver" && "$chrome_policy" -eq 0 ]]; then
-  set_check chrome skip "Chrome not found and no managed policy readable"
-elif [[ -n "$chrome_ver" && "$chrome_ver" -lt 116 ]]; then
-  set_check chrome fail "Chrome $chrome_ver < 116 (PQC policy has no effect)"
-elif [[ "$chrome_policy" -eq 1 ]]; then
-  set_check chrome pass "PostQuantumKeyAgreementEnabled set; version ${chrome_ver:-unknown}"
-else
-  set_check chrome fail "Chrome ${chrome_ver:-?} present but PostQuantumKeyAgreementEnabled not set in /etc/opt/chrome/policies/managed"
-fi
-
-edge_ver=""
-if command -v microsoft-edge >/dev/null 2>&1; then
-  edge_ver="$(microsoft-edge --version 2>/dev/null | sed -n 's/.*Edge[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
-elif command -v microsoft-edge-stable >/dev/null 2>&1; then
-  edge_ver="$(microsoft-edge-stable --version 2>/dev/null | sed -n 's/.*Edge[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
-fi
-edge_policy=0
-shopt -s nullglob
-for f in /etc/opt/edge/policies/managed/*.json /etc/opt/microsoft/edge/policies/managed/*.json; do
-  if readable_file "$f" && grep -Eiq '"PostQuantumKeyAgreementEnabled"[[:space:]]*:[[:space:]]*(true|1)' "$f" 2>/dev/null; then
-    edge_policy=1
-    break
-  fi
-done
-shopt -u nullglob
-if [[ -z "$edge_ver" && "$edge_policy" -eq 0 ]]; then
-  set_check edge skip "Edge not found and no managed policy readable"
-elif [[ -n "$edge_ver" && "$edge_ver" -lt 116 ]]; then
-  set_check edge fail "Edge $edge_ver < 116"
-elif [[ "$edge_policy" -eq 1 ]]; then
-  set_check edge pass "PostQuantumKeyAgreementEnabled set; version ${edge_ver:-unknown}"
-else
-  set_check edge fail "Edge ${edge_ver:-?} present but PostQuantumKeyAgreementEnabled not set"
-fi
-
-pref_ok_in_file() {
-  local f=$1
-  readable_file "$f" || return 1
-  grep -Fq 'security.tls.enable_kyber' "$f" 2>/dev/null || return 1
-  grep -Eq 'enable_kyber.*,?[[:space:]]*true|enable_kyber["'\''"]?[[:space:]]*[:=][[:space:]]*true' "$f" 2>/dev/null || return 1
-  grep -Eq 'security\.tls\.version\.min' "$f" 2>/dev/null || return 1
-  grep -Eq 'security\.tls\.version\.max' "$f" 2>/dev/null || return 1
-  grep -Eq 'version\.min["'\''",) ]+[:=]?[[:space:]]*3|version\.min.*,[[:space:]]*3' "$f" 2>/dev/null || return 1
-  grep -Eq 'version\.max["'\''",) ]+[:=]?[[:space:]]*4|version\.max.*,[[:space:]]*4' "$f" 2>/dev/null || return 1
-  return 0
+  return 1
 }
 
-
-mozilla_profiles_ok() {
-  local kind=$1
-  local found=0 ok=0 p
-  local -a roots=()
-  case "$kind" in
-    firefox)
-      roots=(
-        "${HOME:-}/.mozilla/firefox"
-        "${HOME:-}/.var/app/org.mozilla.firefox/config/mozilla/firefox"
-        "${HOME:-}/snap/firefox/common/.mozilla/firefox"
-      )
-      ;;
-    thunderbird)
-      roots=(
-        "${HOME:-}/.thunderbird"
-        "${HOME:-}/.var/app/net.thunderbird.Thunderbird/config/thunderbird"
-        "${HOME:-}/.var/app/org.mozilla.thunderbird_esr/config/thunderbird"
-      )
-      ;;
-  esac
-  shopt -s nullglob
-  for root in "${roots[@]}"; do
-    [[ -d "$root" && ! -L "$root" ]] || continue
-    for p in "$root"/*.default*; do
-      [[ -d "$p" && ! -L "$p" ]] || continue
-      found=$((found + 1))
-      if readable_file "$p/user.js" && pref_ok_in_file "$p/user.js"; then
-        ok=$((ok + 1))
-      elif readable_file "$p/prefs.js" && pref_ok_in_file "$p/prefs.js"; then
-        ok=$((ok + 1))
-      fi
+check_draft_names() {
+  local hits=() f
+  local files=(
+    "${HOME}/.ssh/config"
+    /etc/ssh/ssh_config
+    /etc/ssh/sshd_config
+    /etc/ssl/openssl.cnf
+    /etc/pki/tls/openssl.cnf
+    /etc/crypto-policies/back-ends/opensslcnf.config
+  )
+  for f in "${files[@]}"; do
+    _file_has_draft_kyber "$f" && hits+=("$f")
+  done
+  local d
+  for d in /etc/ssh/ssh_config.d /etc/ssh/sshd_config.d /etc/crypto-policies/local.d; do
+    [[ -d "$d" ]] || continue
+    for f in "$d"/*; do
+      _file_has_draft_kyber "$f" && hits+=("$f")
     done
   done
-  shopt -u nullglob
-  local pol=""
-  case "$kind" in
-    firefox) pol="/etc/firefox/policies/policies.json" ;;
-    thunderbird) pol="/etc/thunderbird/policies/policies.json" ;;
-  esac
-  local pol_ok=0
-  if [[ -n "$pol" ]] && readable_file "$pol" && grep -q 'security.tls.enable_kyber' "$pol"; then
-    pol_ok=1
-  fi
-  if [[ "$found" -eq 0 && "$pol_ok" -eq 0 ]]; then
-    printf 'skip|%s not found (no profiles, no enterprise policies.json)' "$kind"
-    return
-  fi
-  if [[ "$pol_ok" -eq 1 ]]; then
-    printf 'pass|enterprise policies.json locks PQC prefs; profiles scanned=%s ok=%s' "$found" "$ok"
-    return
-  fi
-  if [[ "$found" -gt 0 && "$ok" -eq "$found" ]]; then
-    printf 'pass|all %s profiles have the 3 PQC prefs' "$ok"
-    return
-  fi
-  printf 'fail|%s profiles with 3 PQC prefs: %s/%s (and no enterprise policies.json)' "$kind" "$ok" "$found"
-}
-
-ff_out="$(mozilla_profiles_ok firefox)"
-set_check firefox "${ff_out%%|*}" "${ff_out#*|}"
-
-tb_out="$(mozilla_profiles_ok thunderbird)"
-set_check thunderbird "${tb_out%%|*}" "${tb_out#*|}"
-
-openssl_id="" openssl_ver=""
-if command -v openssl >/dev/null 2>&1; then
-  openssl_id="$(openssl version 2>/dev/null | awk '{print $1}')"
-  openssl_ver="$(openssl version 2>/dev/null | awk '{print $2}')"
-  openssl_ver="${openssl_ver%%[^0-9.]*}"
-fi
-groups_ok=0
-if [[ -r /etc/ssl/openssl.cnf ]] && grep -E '^[[:space:]]*Groups[[:space:]]*=' /etc/ssl/openssl.cnf 2>/dev/null | grep -q 'X25519MLKEM768'; then
-  groups_ok=1
-fi
-if [[ -r /etc/crypto-policies/back-ends/opensslcnf.config ]] && grep -q 'X25519MLKEM768' /etc/crypto-policies/back-ends/opensslcnf.config 2>/dev/null; then
-  groups_ok=1
-fi
-if [[ -r /etc/crypto-policies/policies/modules/PQC.pmod ]] && grep -q 'X25519MLKEM768' /etc/crypto-policies/policies/modules/PQC.pmod 2>/dev/null; then
-  groups_ok=1
-fi
-if [[ -z "$openssl_ver" ]]; then
-  set_check openssl skip "openssl not found"
-elif [[ "$openssl_id" != "OpenSSL" ]]; then
-  set_check openssl skip "not OpenSSL (${openssl_id:-unknown})"
-elif ! printf '%s\n' "3.5.0" "$openssl_ver" | sort -V | head -n 1 | grep -qx "3.5.0"; then
-  set_check openssl fail "OpenSSL $openssl_ver < 3.5.0 (no X25519MLKEM768 groups)"
-elif [[ "$groups_ok" -eq 1 ]]; then
-  set_check openssl pass "OpenSSL $openssl_ver with X25519MLKEM768 in Groups"
-else
-  set_check openssl fail "OpenSSL $openssl_ver >= 3.5 but X25519MLKEM768 not in Groups policy"
-fi
-
-kex_from_file() {
-  local f=$1
-  readable_file "$f" || return 1
-  tr -d '\r' < "$f" | awk '
-    BEGIN { IGNORECASE=1 }
-    /^[Hh]ost[[:space:]]+\*[[:space:]]*$/ { in_star=1; next }
-    /^[Hh]ost[[:space:]]+/ { in_star=0 }
-    in_star && /^[[:space:]]*KexAlgorithms[[:space:]]+/ {
-      sub(/^[[:space:]]*KexAlgorithms[[:space:]]+/, "")
-      print
-      exit
-    }
-  '
-}
-
-ssh_client_ok=0
-ssh_client_detail="no KexAlgorithms in ~/.ssh/config or /etc/ssh/ssh_config"
-if command -v ssh >/dev/null 2>&1; then
-  kex=""
-  if [[ -n "${HOME:-}" ]]; then
-    kex="$(kex_from_file "$HOME/.ssh/config" || true)"
-  fi
-  if [[ -z "$kex" ]]; then
-    kex="$(kex_from_file /etc/ssh/ssh_config || true)"
-  fi
-  if [[ -z "$kex" ]] && command -v ssh >/dev/null 2>&1; then
-    kex="$(ssh -G localhost 2>/dev/null | awk 'tolower($1)=="kexalgorithms"{print $2; exit}' || true)"
-  fi
-  if [[ -z "$kex" ]]; then
-    set_check ssh_client skip "ssh present but KexAlgorithms not readable (no config / ssh -G failed)"
-  elif first_pqc_token "$kex"; then
-    set_check ssh_client pass "KexAlgorithms starts with PQC ($kex)"
+  if ((${#hits[@]})); then
+    set_check draft_names fail "Obsolete draft Kyber name in SSH config — replace with mlkem768x25519-sha256 (${hits[*]})"
   else
-    set_check ssh_client fail "KexAlgorithms does not start with PQC ($kex)"
+    local any=0
+    for f in "${HOME}/.ssh/config" /etc/ssh/ssh_config /etc/ssh/sshd_config /etc/ssl/openssl.cnf /etc/pki/tls/openssl.cnf; do
+      readable_file "$f" && any=1
+    done
+    if (( any )); then
+      set_check draft_names pass "no draft Kyber names in SSH/OpenSSL configs"
+    else
+      set_check draft_names skip "no SSH/OpenSSL config files readable"
+    fi
   fi
-else
-  set_check ssh_client skip "ssh not found"
-fi
+}
 
-sshd_kex=""
-sshd_file=""
-for cand in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do
-  [[ -e "$cand" ]] || continue
-  if [[ -L "$cand" ]]; then continue; fi
-  if [[ ! -r "$cand" ]]; then
-    sshd_file="$cand"
-    continue
+check_ssh_host_keys() {
+  local has_ed=0 has_rsa=0 has_ecdsa=0 readable=0 f typ
+  for f in /etc/ssh/ssh_host_*.pub; do
+    [[ -e "$f" && -f "$f" && ! -L "$f" && -r "$f" ]] || continue
+    readable=1
+    typ=$(awk '{print $1}' "$f" 2>/dev/null || true)
+    case "$typ" in
+      ssh-ed25519) has_ed=1 ;;
+      ssh-rsa|ssh-dss) has_rsa=1 ;;
+      ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521) has_ecdsa=1 ;;
+    esac
+  done
+  if (( ! readable )); then
+    set_check ssh_host_keys skip "host keys not readable (need access to /etc/ssh/ssh_host_*.pub)"
+    return
   fi
-  val="$(tr -d '\r' < "$cand" | awk 'BEGIN{IGNORECASE=1} /^[[:space:]]*KexAlgorithms[[:space:]]+/{sub(/^[[:space:]]*KexAlgorithms[[:space:]]+/,""); print; exit}')"
-  if [[ -n "$val" ]]; then
-    sshd_kex="$val"
-    sshd_file="$cand"
+  if (( has_ed || has_ecdsa )) && (( ! has_rsa )); then
+    set_check ssh_host_keys pass "only Ed25519/ECDSA host keys"
+  elif (( has_ed )) && (( has_rsa )); then
+    set_check ssh_host_keys warn "Ed25519 host key present but RSA also active; consider removing RSA host key after all clients migrate"
+  elif (( has_rsa )) && (( ! has_ed && ! has_ecdsa )); then
+    set_check ssh_host_keys fail "No Ed25519 host key; generate with ssh-keygen -t ed25519 -f /etc/ssh/ssh_host_ed25519_key"
+  else
+    set_check ssh_host_keys warn "host keys present but mix is unclassified"
   fi
-done
-if [[ -z "$sshd_file" ]] && [[ ! -e /etc/ssh/sshd_config ]]; then
-  set_check ssh_server skip "sshd_config not present"
-elif [[ -n "$sshd_file" && ! -r "$sshd_file" ]]; then
-  set_check ssh_server skip "sshd_config not readable without root"
-elif [[ -z "$sshd_kex" ]]; then
-  set_check ssh_server fail "sshd_config readable but KexAlgorithms not set"
-elif first_pqc_token "$sshd_kex"; then
-  set_check ssh_server pass "sshd KexAlgorithms starts with PQC ($sshd_file)"
-else
-  set_check ssh_server fail "sshd KexAlgorithms does not start with PQC ($sshd_kex)"
-fi
+}
 
-proxy_set=0
-proxy_detail=""
-for v in https_proxy HTTPS_PROXY http_proxy HTTP_PROXY ALL_PROXY all_proxy; do
-  if [[ -n "${!v:-}" ]]; then
-    proxy_set=1
-    proxy_detail="${proxy_detail}${v} set; "
+check_ssh_user_keys() {
+  local has_ed=0 has_rsa=0 any=0 f typ
+  for f in "${HOME}"/.ssh/id_*.pub; do
+    [[ -e "$f" && -f "$f" && ! -L "$f" && -r "$f" ]] || continue
+    any=1
+    typ=$(awk '{print $1}' "$f" 2>/dev/null || true)
+    case "$typ" in
+      ssh-ed25519) has_ed=1 ;;
+      ssh-rsa|ssh-dss) has_rsa=1 ;;
+    esac
+  done
+  if (( ! any )); then
+    set_check ssh_user_keys skip "no ~/.ssh/id_*.pub keys"
+    return
   fi
-done
-if [[ -r /etc/environment ]]; then
-  if grep -Eq '^[[:space:]]*(https_proxy|HTTPS_PROXY|http_proxy|HTTP_PROXY)=' /etc/environment 2>/dev/null; then
-    proxy_set=1
-    proxy_detail="${proxy_detail}/etc/environment proxy; "
+  if (( has_rsa )); then
+    set_check ssh_user_keys warn "RSA SSH user key found. Generate Ed25519: ssh-keygen -t ed25519"
+  elif (( has_ed )); then
+    set_check ssh_user_keys pass "Ed25519 user key present"
+  else
+    set_check ssh_user_keys skip "user keys present but neither RSA nor Ed25519"
   fi
-fi
-if [[ "$proxy_set" -eq 1 ]]; then
-  set_check proxy fail "TLS inspection may defeat PQC: ${proxy_detail}scripts only protect traffic that is NOT intercepted"
-else
-  set_check proxy pass "no https_proxy/HTTPS_PROXY/system proxy detected"
-fi
+}
 
-fail_n=0 skip_n=0 pass_n=0
+_tls_groups_for_profile() {
+  case "$PROFILE" in
+    cnsa2) printf '%s' 'SecP384r1MLKEM1024:X25519MLKEM768:X25519' ;;
+    bsi) printf '%s' 'SecP256r1MLKEM768:X25519MLKEM768:SecP384r1MLKEM1024:X25519' ;;
+    *) printf '%s' 'X25519MLKEM768:X25519' ;;
+  esac
+}
+
+_run_tls_probe() {
+  local groups=$1
+  if ! command -v openssl >/dev/null 2>&1; then
+    return 127
+  fi
+  if command -v timeout >/dev/null 2>&1; then
+    echo | timeout -k 1 5 openssl s_client -connect pq.cloudflareresearch.com:443 -groups "$groups" 2>&1 || return $?
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$groups" <<'PY'
+import subprocess, sys
+groups = sys.argv[1]
+try:
+    r = subprocess.run(
+        ["openssl", "s_client", "-connect", "pq.cloudflareresearch.com:443", "-groups", groups],
+        input=b"\n", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=5,
+    )
+    sys.stdout.buffer.write(r.stdout)
+    sys.exit(r.returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+except FileNotFoundError:
+    sys.exit(127)
+PY
+    return $?
+  fi
+  return 126
+}
+
+check_tls_live_probe() {
+  if ! command -v openssl >/dev/null 2>&1; then
+    set_check tls_live_probe skip "openssl not available"
+    return
+  fi
+  local groups out rc=0
+  groups=$(_tls_groups_for_profile)
+  set +e
+  out=$(_run_tls_probe "$groups")
+  rc=$?
+  set -e
+  if (( rc == 127 )); then
+    set_check tls_live_probe skip "openssl not available"; return
+  fi
+  if (( rc == 126 )); then
+    set_check tls_live_probe skip "no timeout tool (timeout or python3) for 5s probe cap"; return
+  fi
+  if (( rc == 124 )); then
+    set_check tls_live_probe skip "connection timed out after 5s"; return
+  fi
+  if (( rc != 0 )) && ! printf '%s' "$out" | grep -qiE 'Negotiated|Server Temp Key|group'; then
+    set_check tls_live_probe skip "connection failed or unexpected output (offline?)"
+    return
+  fi
+  local negotiated
+  negotiated=$(printf '%s' "$out" | grep -iE 'Server Temp Key|Negotiated TLS1.3 group|Negotiated TLS 1.3 group|group:' | head -n 5 | tr '\n' ' ')
+  negotiated=$(sanitize_detail "$negotiated")
+  if printf '%s' "$out" | grep -Eqi 'X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024|MLKEM768|MLKEM1024'; then
+    set_check tls_live_probe pass "negotiated PQC group: ${negotiated:-hybrid ML-KEM}"
+  elif printf '%s' "$out" | grep -Eqi 'Kyber768|X25519Kyber768|kyber'; then
+    set_check tls_live_probe warn "draft Kyber name in live probe: $negotiated"
+  elif printf '%s' "$out" | grep -Eqi 'X25519|P-256|P-384|secp256r1|prime256v1|ECDH'; then
+    set_check tls_live_probe fail "classical only: $negotiated"
+  else
+    set_check tls_live_probe skip "could not parse negotiated group from openssl output"
+  fi
+}
+
+check_chrome
+check_firefox
+check_edge
+check_thunderbird
+check_openssl
+check_ssh_client
+check_ssh_server
+check_proxy
+check_draft_names
+check_ssh_host_keys
+check_ssh_user_keys
+check_tls_live_probe
+
+pass_n=0 fail_n=0 skip_n=0 warn_n=0
 for k in "${KEYS[@]}"; do
   case "${ST[$k]}" in
-    pass) pass_n=$((pass_n + 1)) ;;
-    fail) fail_n=$((fail_n + 1)) ;;
-    skip) skip_n=$((skip_n + 1)) ;;
+    pass) pass_n=$((pass_n+1)) ;;
+    fail) fail_n=$((fail_n+1)) ;;
+    warn) warn_n=$((warn_n+1)) ;;
+    *) skip_n=$((skip_n+1)) ;;
   esac
 done
-overall="pass"
-if [[ "$fail_n" -gt 0 ]]; then
-  overall="fail"
-elif [[ "$skip_n" -gt 0 ]]; then
-  overall="partial"
+overall=pass
+if (( fail_n > 0 )); then overall=fail
+elif (( skip_n > 0 || warn_n > 0 )); then overall=partial
 fi
 
-siem_esc() {
-  printf '%s' "${1-}" | tr '\n\r\t' '   ' | tr -d '\000-\010\013\014\016-\037'
+hn=$(hostname 2>/dev/null || printf unknown)
+os=$(uname -s 2>/dev/null || printf unknown)
+ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)
+
+emit_python() {
+  local py=python3 tsv
+  command -v python3 >/dev/null 2>&1 || py=python
+  command -v "$py" >/dev/null 2>&1 || return 1
+  tsv=$(mktemp "${TMPDIR:-/tmp}/pqc-status.XXXXXX") || return 1
+  for k in "${KEYS[@]}"; do
+    printf '%s\t%s\t%s\n' "$k" "${ST[$k]}" "${DETAIL[$k]}"
+  done > "$tsv"
+  "$py" - "$MODE" "$PROFILE" "$hn" "$os" "$overall" "$ts" "$SCRIPT_VERSION" "$tsv" <<'PY'
+import json, sys, os
+mode, profile, hn, osname, overall, ts, ver, tsv = sys.argv[1:9]
+checks = []
+try:
+    with open(tsv, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.rstrip("\n")
+            if not line:
+                continue
+            parts = line.split("\t", 2)
+            if len(parts) < 3:
+                continue
+            checks.append({"name": parts[0], "status": parts[1], "detail": parts[2]})
+finally:
+    try:
+        os.remove(tsv)
+    except OSError:
+        pass
+
+def rid(n):
+    return "pqc/" + n.replace("_", "-")
+
+NAME_MAP = {
+    "chrome": "Chrome TLS KEM",
+    "firefox": "Firefox TLS KEM",
+    "edge": "Edge TLS KEM",
+    "thunderbird": "Thunderbird TLS KEM",
+    "openssl": "OpenSSL KEM",
+    "ssh_client": "SSH client KEX",
+    "ssh_server": "SSH server KEX",
+    "proxy": "HTTP(S) proxy",
+    "draft_names": "Draft Kyber names",
+    "ssh_host_keys": "SSH host keys",
+    "ssh_user_keys": "SSH user keys",
+    "tls_live_probe": "TLS live probe KEM",
 }
 
-ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-hn="$(hostname 2>/dev/null || printf unknown)"
-os_name="linux"
-if [[ -r /etc/os-release ]]; then
-  # shellcheck disable=SC1091
-  . /etc/os-release
-  os_name="linux:${ID:-linux}"
-fi
+def algo_of(detail):
+    for a in (
+        "SecP384r1MLKEM1024", "SecP256r1MLKEM768", "X25519MLKEM768",
+        "ML-KEM-1024", "ML-KEM-768", "mlkem768x25519-sha256",
+        "sntrup761x25519-sha512@openssh.com", "X25519", "ssh-ed25519", "ssh-rsa",
+    ):
+        if a.lower() in detail.lower():
+            return a
+    return "unknown"
 
-if [[ "$MODE" == "human" ]]; then
-  printf '%-14s %-8s %s\n' "CHECK" "STATUS" "DETAIL"
-  for k in "${KEYS[@]}"; do
-    printf '%-14s %-8s %s\n' "$k" "${ST[$k]}" "${DETAIL[$k]}"
-  done
-  printf '\noverall=%s  hostname=%s  os=%s  time=%s\n' "$overall" "$hn" "$os_name" "$ts"
-elif [[ "$MODE" == "siem" ]]; then
-  printf 'timestamp=%s hostname=%s os=%s overall=%s\n' "$(siem_esc "$ts")" "$(siem_esc "$hn")" "$(siem_esc "$os_name")" "$(siem_esc "$overall")"
-  for k in "${KEYS[@]}"; do
-    printf 'checks.%s.status=%s checks.%s.detail=%s\n' "$k" "$(siem_esc "${ST[$k]}")" "$k" "$(siem_esc "${DETAIL[$k]}")"
-  done
-else
+def param_of(algo):
+    if "1024" in algo:
+        return "1024"
+    if "768" in algo:
+        return "768"
+    if "ed25519" in algo.lower():
+        return "25519"
+    if "rsa" in algo.lower():
+        return "rsa"
+    return "unknown"
+
+if mode == "sarif":
+    rules = []
+    seen = set()
+    for c in checks:
+        i = rid(c["name"])
+        if i in seen:
+            continue
+        seen.add(i)
+        rules.append({
+            "id": i,
+            "name": c["name"],
+            "shortDescription": {"text": "PQC check: " + c["name"]},
+        })
+    results = []
+    for c in checks:
+        if c["status"] not in ("fail", "warn"):
+            continue
+        results.append({
+            "ruleId": rid(c["name"]),
+            "level": "error" if c["status"] == "fail" else "warning",
+            "message": {"text": c["detail"]},
+        })
+    doc = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {"name": "pqc-scripts", "version": ver, "rules": rules}},
+            "results": results,
+        }],
+    }
+    json.dump(doc, sys.stdout, separators=(",", ":"))
+    sys.stdout.write("\n")
+elif mode == "cyclonedx":
+    components = []
+    for c in checks:
+        algo = algo_of(c["detail"])
+        components.append({
+            "type": "cryptographic-asset",
+            "name": NAME_MAP.get(c["name"], c["name"]),
+            "cryptoProperties": {
+                "algorithm": algo,
+                "algorithmProperties": {
+                    "primitive": "kem" if "ssh" not in c["name"] or "tls" in c["name"] else "key-agree",
+                    "parameterSetIdentifier": param_of(algo),
+                },
+            },
+            "evidence": {"occurrences": [{"location": c["detail"][:240] or c["name"]}]},
+        })
+    doc = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "version": 1,
+        "serialNumber": "urn:uuid:2703ad09-1a68-4e03-9b8a-7ac3a7c7a4cf",
+        "metadata": {
+            "timestamp": ts,
+            "tools": [{"vendor": "pqc-scripts", "name": "check-pqc-status", "version": ver}],
+        },
+        "components": components,
+        "vulnerabilities": [],
+    }
+    json.dump(doc, sys.stdout, separators=(",", ":"))
+    sys.stdout.write("\n")
+else:
+    sys.exit(2)
+PY
+}
+
+if [[ "$MODE" == json ]]; then
   printf '{'
-  printf '"timestamp":"%s","hostname":"%s","os":"%s","checks":{' "$ts" "$(json_esc "$hn")" "$(json_esc "$os_name")"
+  printf '"generated":"%s","hostname":"%s","os":"%s","profile":"%s","overall":"%s","checks":{' \
+    "$(json_esc "$ts")" "$(json_esc "$hn")" "$(json_esc "$os")" "$(json_esc "$PROFILE")" "$(json_esc "$overall")"
   first=1
   for k in "${KEYS[@]}"; do
-    [[ "$first" -eq 1 ]] || printf ','
-    first=0
-    printf '"%s":{"status":"%s","detail":"%s"}' "$k" "${ST[$k]}" "$(json_esc "${DETAIL[$k]}")"
+    [[ $first -eq 1 ]] && first=0 || printf ','
+    printf '"%s":{"status":"%s","detail":"%s"}' "$(json_esc "$k")" "$(json_esc "${ST[$k]}")" "$(json_esc "${DETAIL[$k]}")"
   done
-  printf '},"overall":"%s"}\n' "$overall"
+  printf '}}\n'
+elif [[ "$MODE" == siem ]]; then
+  printf 'pqc_status generated=%s hostname=%s os=%s profile=%s overall=%s' \
+    "$(json_esc "$ts")" "$(json_esc "$hn")" "$(json_esc "$os")" "$(json_esc "$PROFILE")" "$(json_esc "$overall")"
+  for k in "${KEYS[@]}"; do
+    printf ' %s_status=%s %s_detail="%s"' "$k" "${ST[$k]}" "$k" "$(json_esc "${DETAIL[$k]}")"
+  done
+  printf '\n'
+elif [[ "$MODE" == human ]]; then
+  printf '%-16s %-8s %s\n' CHECK STATUS DETAIL
+  printf '%-16s %-8s %s\n' ---- ------ ------
+  for k in "${KEYS[@]}"; do
+    printf '%-16s %-8s %s\n' "$k" "${ST[$k]}" "${DETAIL[$k]}"
+  done
+  printf '\noverall=%s profile=%s pass=%s fail=%s warn=%s skip=%s\n' \
+    "$overall" "$PROFILE" "$pass_n" "$fail_n" "$warn_n" "$skip_n"
+elif [[ "$MODE" == sarif || "$MODE" == cyclonedx ]]; then
+  if ! emit_python; then
+    echo "python3 required for --format $MODE" >&2
+    exit 1
+  fi
 fi
 
-if [[ "$fail_n" -gt 0 ]]; then exit 1; fi
-if [[ "$skip_n" -gt 0 ]]; then exit 2; fi
+if [[ "$overall" == fail ]]; then exit 1; fi
+if [[ "$overall" == partial ]]; then exit 2; fi
 exit 0

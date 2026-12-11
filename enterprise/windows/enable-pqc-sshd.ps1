@@ -87,6 +87,21 @@ if (-not (Test-IsAdmin)) {
     exit 1
 }
 
+$keyPath = 'C:\ProgramData\ssh\ssh_host_ed25519_key'
+if ((Test-Path -LiteralPath $keyPath) -and (Test-Path -LiteralPath ($keyPath + '.pub'))) {
+    Write-Host "Ed25519 host key already present at $keyPath"
+} elseif ($DryRun) {
+    Write-Host "Dry-run: would generate $keyPath"
+} else {
+    $sk = Get-Command ssh-keygen -ErrorAction SilentlyContinue
+    if ($sk) {
+        & ssh-keygen -t ed25519 -f $keyPath -N '' -q
+        Write-Host "Generated $keyPath"
+    } else {
+        Write-Host 'ssh-keygen not found; skip Ed25519 host key generation'
+    }
+}
+
 if (-not (Test-Path -LiteralPath $cfg)) {
     Write-Host "$cfg not found."
     Write-PqcStatus failed 'sshd_config missing'

@@ -14,6 +14,19 @@ case "${PQC_DRY_RUN}" in true|yes|YES|TRUE) PQC_DRY_RUN=1 ;; esac
 
 status() { printf '%s\n' "$1|$2"; }
 
+assert_no_draft_kyber() {
+  local f=$1
+  [[ -n "$f" && -f "$f" && ! -L "$f" && -r "$f" ]] || return 0
+  if grep -Eiq 'X25519Kyber768Draft00|x25519_kyber768' "$f" 2>/dev/null; then
+    echo "BUG: Draft Kyber name in generated config — this is a script error, not a user error. Please report at https://github.com/amoni094/pqc-scripts/issues" >&2
+    exit 1
+  fi
+  if grep -Ei 'kyber768' "$f" 2>/dev/null | grep -Eiv 'mlkem|ML-KEM' | grep -Eq .; then
+    echo "BUG: Draft Kyber name in generated config — this is a script error, not a user error. Please report at https://github.com/amoni094/pqc-scripts/issues" >&2
+    exit 1
+  fi
+}
+
 if ! command -v openssl >/dev/null 2>&1; then
   echo "openssl not found. Aborting." >&2
   status failed "openssl not found"
@@ -60,7 +73,18 @@ detect_family() {
 }
 
 family="$(detect_family)"
-GROUPS_LINE="X25519MLKEM768:X25519:P-256"
+PQC_PROFILE="${PQC_PROFILE:-hybrid}"
+case "$PQC_PROFILE" in
+  cnsa2)
+    GROUPS_LINE="SecP384r1MLKEM1024:X25519MLKEM768:X25519:P-256"
+    echo "WARNING: profile=cnsa2 prefers SecP384r1MLKEM1024; browser support for ML-KEM-1024 is not yet universal." >&2
+    ;;
+  bsi)
+    GROUPS_LINE="SecP256r1MLKEM768:X25519MLKEM768:SecP384r1MLKEM1024:X25519:P-256"
+    echo "Profile bsi: preferring SecP256r1MLKEM768 (BSI TR-02102)." >&2
+    ;;
+  *) GROUPS_LINE="X25519MLKEM768:X25519:P-256" ;;
+esac
 PMOD="/etc/crypto-policies/policies/modules/PQC.pmod"
 PMOD_BODY="set_tls_groups@OPENSSL = ${GROUPS_LINE}"
 CNF="/etc/ssl/openssl.cnf"
@@ -133,6 +157,7 @@ apply_fedora() {
     exit 1
   fi
   printf '%s\n' "$PMOD_BODY" > "$PMOD"
+  assert_no_draft_kyber "$PMOD"
   update-crypto-policies --set "$new"
   verify_neg
   status applied "set $new (X25519MLKEM768)"
@@ -156,6 +181,7 @@ patch_debian_cnf() {
     exit 1
   fi
   tmp="$(mktemp "${TMPDIR:-/tmp}/pqc-openssl.XXXXXX")" || exit 1
+  trap 'rm -f "$tmp"' EXIT
   if cnf_has_groups; then
     echo "$CNF already sets Groups to X25519MLKEM768." >&2
     rm -f "$tmp"
@@ -214,6 +240,8 @@ patch_debian_cnf() {
     exit 1
   fi
   mv -f "$tmp" "$CNF"
+  trap - EXIT
+  assert_no_draft_kyber "$CNF"
   verify_neg
   status applied "set Groups in $CNF"
   exit 0

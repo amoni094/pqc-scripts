@@ -9,15 +9,67 @@ PQC_COMMON_LOADED=1
 
 PQC_DRY_RUN="${PQC_DRY_RUN:-0}"
 PQC_VERBOSE="${PQC_VERBOSE:-0}"
+PQC_PROFILE="${PQC_PROFILE:-hybrid}"
 
 pqc_parse_args() {
-  local a
-  for a in "$@"; do
-    case "$a" in
-      --dry-run|-n) PQC_DRY_RUN=1 ;;
-      --verbose|-v) PQC_VERBOSE=1 ;;
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run|-n) PQC_DRY_RUN=1; shift ;;
+      --verbose|-v) PQC_VERBOSE=1; shift ;;
+      --profile)
+        [[ $# -ge 2 ]] || { echo "missing --profile value" >&2; exit 1; }
+        PQC_PROFILE="$2"; shift 2 ;;
+      --profile=*) PQC_PROFILE="${1#*=}"; shift ;;
+      *) shift ;;
     esac
   done
+  case "$PQC_PROFILE" in
+    hybrid|cnsa2|bsi) ;;
+    *) echo "invalid --profile: $PQC_PROFILE (use hybrid|cnsa2|bsi)" >&2; exit 1 ;;
+  esac
+  export PQC_PROFILE
+}
+
+pqc_tls_groups() {
+  case "${PQC_PROFILE:-hybrid}" in
+    cnsa2) printf '%s' 'SecP384r1MLKEM1024:X25519MLKEM768:X25519:P-256' ;;
+    bsi) printf '%s' 'SecP256r1MLKEM768:X25519MLKEM768:SecP384r1MLKEM1024:X25519:P-256' ;;
+    *) printf '%s' 'X25519MLKEM768:X25519:P-256' ;;
+  esac
+}
+
+pqc_assert_no_draft_kyber() {
+  local f=$1
+  [[ -n "$f" && -f "$f" && ! -L "$f" && -r "$f" ]] || return 0
+  if grep -Eiq 'X25519Kyber768Draft00|x25519_kyber768' "$f" 2>/dev/null; then
+    echo "BUG: Draft Kyber name in generated config — this is a script error, not a user error. Please report at https://github.com/amoni094/pqc-scripts/issues" >&2
+    exit 1
+  fi
+  if grep -Ei 'kyber768' "$f" 2>/dev/null | grep -Eiv 'mlkem|ML-KEM' | grep -Eq .; then
+    echo "BUG: Draft Kyber name in generated config — this is a script error, not a user error. Please report at https://github.com/amoni094/pqc-scripts/issues" >&2
+    exit 1
+  fi
+}
+
+pqc_warn_if_proxy() {
+  local hits="" n
+  [[ -n "${https_proxy-}" ]] && hits="$hits https_proxy"
+  [[ -n "${HTTPS_PROXY-}" ]] && hits="$hits HTTPS_PROXY"
+  [[ -n "${http_proxy-}" ]] && hits="$hits http_proxy"
+  [[ -n "${HTTP_PROXY-}" ]] && hits="$hits HTTP_PROXY"
+  [[ -n "${ALL_PROXY-}" ]] && hits="$hits ALL_PROXY"
+  [[ -n "${all_proxy-}" ]] && hits="$hits all_proxy"
+  if command -v networksetup >/dev/null 2>&1; then
+    n=$(networksetup -getwebproxy Wi-Fi 2>/dev/null || true)
+    printf '%s' "$n" | grep -Eqi 'Enabled:[[:space:]]*Yes' && hits="$hits networksetup"
+  fi
+  [[ -n "$hits" ]] || return 0
+  cat >&2 <<'EOF'
+*** PROXY DETECTED ***
+A network proxy is configured. If it performs TLS inspection (Zscaler, Palo Alto, Netskope, etc.)
+PQC key exchange stops at the proxy and does NOT protect your traffic end-to-end.
+Confirm with your network admin whether TLS inspection is active.
+EOF
 }
 
 pqc_log() { printf '%s\n' "$*" >&2; }

@@ -14,6 +14,19 @@ case "${PQC_DRY_RUN}" in true|yes|YES|TRUE) PQC_DRY_RUN=1 ;; esac
 
 status() { printf '%s\n' "$1|$2"; }
 
+assert_no_draft_kyber() {
+  local f=$1
+  [[ -n "$f" && -f "$f" && ! -L "$f" && -r "$f" ]] || return 0
+  if grep -Eiq 'X25519Kyber768Draft00|x25519_kyber768' "$f" 2>/dev/null; then
+    echo "BUG: Draft Kyber name in generated config — this is a script error, not a user error. Please report at https://github.com/amoni094/pqc-scripts/issues" >&2
+    exit 1
+  fi
+  if grep -Ei 'kyber768' "$f" 2>/dev/null | grep -Eiv 'mlkem|ML-KEM' | grep -Eq .; then
+    echo "BUG: Draft Kyber name in generated config — this is a script error, not a user error. Please report at https://github.com/amoni094/pqc-scripts/issues" >&2
+    exit 1
+  fi
+}
+
 if ! command -v ssh >/dev/null 2>&1; then
   echo "ssh not found. Skipping." >&2
   status skipped "ssh not found"
@@ -173,6 +186,7 @@ patch_ssh_config() {
   if [[ "${EUID:-$(id -u)}" -eq 0 && "$owner" != "root" ]]; then
     chown "$owner:" "$file" 2>/dev/null || chown "$owner" "$file" 2>/dev/null || true
   fi
+  assert_no_draft_kyber "$file"
   echo "Updated $file" >&2
 }
 

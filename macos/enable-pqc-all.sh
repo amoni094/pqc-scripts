@@ -34,6 +34,12 @@ pqc_load_common
 pqc_parse_args "$@"
 
 [[ "$PQC_DRY_RUN" == "1" ]] && pqc_log "Dry-run: no files will be written."
+pqc_warn_if_proxy
+if [[ "$PQC_PROFILE" == cnsa2 ]]; then
+  pqc_log "Profile cnsa2: preferring SecP384r1MLKEM1024 group order. Browser support for ML-KEM-1024 is not yet universal; warn your users."
+elif [[ "$PQC_PROFILE" == bsi ]]; then
+  pqc_log "Profile bsi: preferring SecP256r1MLKEM768 as first group (BSI TR-02102 primary recommendation)."
+fi
 
 chrome="$(pqc_apply_chrome 0)"
 firefox="$(pqc_apply_firefox 0)"

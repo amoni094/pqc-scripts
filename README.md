@@ -78,3 +78,38 @@ Only if you want one app. Same URL pattern, file names:
 - Email body encryption (PGP/S/MIME): GnuPG 2.5 PQC experimental, not interoperable yet
 - macOS 13-15 system TLS: no non-MDM PQC knob; need macOS 26 (Tahoe) or Homebrew curl/Python with OpenSSL 3.5+
 - Package manager signatures: still classical (apt/dnf/pip/npm/cargo)
+- Already-harvested traffic (HNDL): past TLS 1.2/classical sessions stay decryptable if the adversary stored them
+- TLS 1.2 sessions: hybrid KEM is TLS 1.3-only
+- Authentication certificates (RSA/ECDSA WebPKI): signatures are not harvest-now; no ML-DSA roots in browsers yet
+- Data at rest, disk encryption, backups
+- VPNs other than the Rosenpass overlay on WireGuard
+- Firmware / Secure Boot signing
+- AI-assisted phishing: PQC does not bind user trust decisions
+
+## Compliance profiles
+
+`enable-pqc-all` and `enterprise/*/check-pqc-status` accept `--profile hybrid|cnsa2|bsi`.
+
+| Profile | Script setting | ANSSI | BSI TR-02102-2 | NSA CNSA 2.0 | NIST IR 8547 |
+|---------|----------------|-------|----------------|--------------|--------------|
+| hybrid (default) | X25519MLKEM768 / ML-KEM-768 | Acceptable hybrid | Acceptable | Warn (not ML-KEM-1024) | Aligns with current IETF/browser hybrid |
+| cnsa2 | Prefer SecP384r1MLKEM1024; AES-256; X25519MLKEM768 is WARN | Stricter than ANSSI hybrid | ML-KEM-1024 allowed | Target (ML-KEM-1024) | Conservative parameter set |
+| bsi | Prefer SecP256r1MLKEM768, also X25519MLKEM768 / SecP384r1MLKEM1024 | Adjacent | Primary 2026 recommendation | Partial | Hybrid KEMs listed |
+
+Browser support for ML-KEM-1024 is not yet universal. `cnsa2` warns on enable.
+
+## Tools this compares to
+
+- [post-quantum-check](https://github.com/wkambale/post-quantum-check) — posture scanner; this repo is enablement + audit
+- IBM CBOMkit / sonar-cryptography — inventory of crypto assets; `check-crypto-inventory` is a shallow local analog with CycloneDX CBOM
+- liboqs / oqs-provider — library implementations; these scripts only configure OS/app policy, they do not ship crypto code
+
+## Further reading
+
+- NIST IR 8547: https://nvlpubs.nist.gov/nistpubs/ir/2026/NIST.IR.8547.pdf
+- CISA quantum risk: https://www.cisa.gov/topics/risk-management/quantum
+- NSA CNSA 2.0 FAQ: https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0__FAQ_.PDF
+- BSI TR-02102: https://www.bsi.bund.de/dok/TR-02102-en
+- ANSSI PQC migration: https://cyber.gouv.fr/publications/avis-de-lanssi-sur-la-migration-vers-la-cryptographie-post-quantique
+
+**LLM-generated PQC code:** LLMs implementing FIPS 203-205 miss timing leaks (PQCImplement-Bench arXiv:2612.03088). Do not use LLM-generated crypto implementations without ACVP + constant-time validation.

@@ -29,6 +29,12 @@ function Import-PqcCommon {
 Import-PqcCommon
 Parse-PqcArgs $args
 if ($script:PqcDryRun) { Write-Host 'Dry-run: no files or registry keys will be written.' }
+Write-PqcProxyWarning
+if ($script:PqcProfile -eq 'cnsa2') {
+    Write-Warning 'Profile cnsa2: preferring SecP384r1MLKEM1024 group order. Browser support for ML-KEM-1024 is not yet universal; warn your users.'
+} elseif ($script:PqcProfile -eq 'bsi') {
+    Write-Warning 'Profile bsi: preferring SecP256r1MLKEM768 as first group (BSI TR-02102 primary recommendation).'
+}
 
 $chrome = Invoke-PqcChrome
 $firefox = Invoke-PqcFirefox
