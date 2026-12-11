@@ -32,12 +32,50 @@ $edge = Invoke-PqcEdge
 $thunderbird = Invoke-PqcThunderbird
 $outlook = Invoke-PqcOutlook
 
+function Invoke-PqcSiblingScript {
+    param([string]$Name)
+    $here = $null
+    if ($PSScriptRoot) { $here = $PSScriptRoot }
+    elseif ($PSCommandPath) { $here = Split-Path -Parent $PSCommandPath }
+    $local = if ($here) { Join-Path $here $Name } else { $null }
+    $path = $null
+    if ($local -and (Test-Path -LiteralPath $local)) {
+        $path = $local
+    } else {
+        $url = "https://raw.githubusercontent.com/amoni094/pqc-scripts/main/windows/$Name"
+        $path = Join-Path ([System.IO.Path]::GetTempPath()) $Name
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $path
+    }
+    $invokeArgs = @()
+    if ($script:PqcDryRun) { $invokeArgs += '-DryRun' }
+    $out = & $path @invokeArgs
+    $rc = $LASTEXITCODE
+    $last = $null
+    foreach ($line in @($out)) {
+        if ("$line" -match '^(applied|skipped|failed)\|') { $last = "$line" }
+    }
+    if ($last) {
+        $st, $detail = $last.Split('|', 2)
+        return @{ Status = $st; Detail = $detail }
+    }
+    switch ($rc) {
+        0 { return @{ Status = 'applied'; Detail = $Name } }
+        2 { return @{ Status = 'skipped'; Detail = $Name } }
+        default { return @{ Status = 'failed'; Detail = "$Name exit $rc" } }
+    }
+}
+
+$schannel = Invoke-PqcSiblingScript 'enable-pqc-schannel.ps1'
+$ssh = Invoke-PqcSiblingScript 'enable-pqc-ssh.ps1'
+
 $rows = @(
     @{ Name = 'Chrome'; Status = $chrome.Status; Detail = $chrome.Detail }
     @{ Name = 'Firefox'; Status = $firefox.Status; Detail = $firefox.Detail }
     @{ Name = 'Edge'; Status = $edge.Status; Detail = $edge.Detail }
     @{ Name = 'Thunderbird'; Status = $thunderbird.Status; Detail = $thunderbird.Detail }
     @{ Name = 'Outlook'; Status = $outlook.Status; Detail = $outlook.Detail }
+    @{ Name = 'Schannel'; Status = $schannel.Status; Detail = $schannel.Detail }
+    @{ Name = 'SSH'; Status = $ssh.Status; Detail = $ssh.Detail }
 )
 $fail = Write-PqcSummary $rows
 exit $fail

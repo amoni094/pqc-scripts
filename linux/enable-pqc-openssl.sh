@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# Prefer X25519MLKEM768 in the system OpenSSL policy (OpenSSL 3.5+ only).
+# Does NOT replace libssl. Requires root.
+# Flags: --dry-run / -n   Env: PQC_DRY_RUN=1
+set -euo pipefail
+
+PQC_DRY_RUN="${PQC_DRY_RUN:-0}"
+for a in "$@"; do
+  case "$a" in
+    --dry-run|-n) PQC_DRY_RUN=1 ;;
+  esac
+done
+case "${PQC_DRY_RUN}" in true|yes|YES|TRUE) PQC_DRY_RUN=1 ;; esac
+
+status() { printf '%s\n' "$1|$2"; }
+
+if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+  echo "Must run as root (sudo). Aborting." >&2
+  status failed "not root"
+  exit 1
+fi
+
+if ! command -v openssl >/dev/null 2>&1; then
+  echo "openssl not found. Aborting." >&2
+  status failed "openssl not found"
+  exit 1
+fi
+
+openssl_ver="$(openssl version 2>/dev/null | awk '{print $2}')"
+openssl_ver="${openssl_ver%%[^0-9.]*}"
+if [[ -z "$openssl_ver" ]]; then
+  echo "Could not parse openssl version. Aborting." >&2
+  status failed "unparsed openssl version"
+  exit 1
+fi
+
+if ! printf '%s\n' "3.5.0" "$openssl_ver" | sort -V | head -n 1 | grep -qx "3.5.0"; then
+  echo "OpenSSL $openssl_ver < 3.5.0 — skip (DO NOT replace libssl). Need 3.5+ for X25519MLKEM768 groups." >&2
+  status skipped "OpenSSL $openssl_ver < 3.5.0"
+  exit 2
+fi
+
+detect_family() {
+  local id="" like=""
+  if [[ -r /etc/os-release ]]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    id="${ID:-}"
+    like="${ID_LIKE:-}"
+  fi
+  case "$id" in
+    fedora|rhel|centos|rocky|almalinux|ol|amzn) echo fedora; return ;;
+    debian|ubuntu|linuxmint|pop|raspbian) echo debian; return ;;
+  esac
+  case " $like " in
+    *" fedora "*|*" rhel "*|*" centos "*) echo fedora; return ;;
+    *" debian "*) echo debian; return ;;
+  esac
+  echo unknown
+}
+
+family="$(detect_family)"
+GROUPS_LINE="X25519MLKEM768:X25519:P-256"
+PMOD="/etc/crypto-policies/policies/modules/PQC.pmod"
+PMOD_BODY="set_tls_groups@OPENSSL = ${GROUPS_LINE}"
+CNF="/etc/ssl/openssl.cnf"
+
+verify_neg() {
+  echo "Verify (openssl s_client cloudflare.com:443):" >&2
+  if command -v timeout >/dev/null 2>&1; then
+    echo | timeout 15 openssl s_client -connect cloudflare.com:443 2>&1 | grep -i 'negotiated\|group' >&2 || echo "verify failed (network or peer); check manually" >&2
+  else
+    echo | openssl s_client -connect cloudflare.com:443 2>&1 | grep -i 'negotiated\|group' >&2 || echo "verify failed (network or peer); check manually" >&2
+  fi
+}
+
+apply_fedora() {
+  local current=""
+  if command -v update-crypto-policies >/dev/null 2>&1; then
+    current="$(update-crypto-policies --show 2>/dev/null || true)"
+  else
+    echo "update-crypto-policies not found." >&2
+    status failed "update-crypto-policies missing"
+    exit 1
+  fi
+  local already=0
+  if [[ -f "$PMOD" ]] && grep -qxF "$PMOD_BODY" "$PMOD" 2>/dev/null; then
+    case "$current" in
+      *PQC*) already=1 ;;
+    esac
+  fi
+  if [[ "$already" -eq 1 ]]; then
+    echo "Crypto policy already DEFAULT:PQC with X25519MLKEM768." >&2
+    verify_neg
+    status applied "already DEFAULT:PQC"
+    exit 0
+  fi
+  if [[ "$PQC_DRY_RUN" == "1" ]]; then
+    echo "Dry-run: would write $PMOD" >&2
+    echo "Dry-run: would run update-crypto-policies --set DEFAULT:PQC" >&2
+    status applied "dry-run: would set DEFAULT:PQC"
+    exit 0
+  fi
+  mkdir -p "$(dirname "$PMOD")"
+  printf '%s\n' "$PMOD_BODY" > "$PMOD"
+  update-crypto-policies --set DEFAULT:PQC
+  verify_neg
+  status applied "set DEFAULT:PQC (X25519MLKEM768)"
+  exit 0
+}
+
+cnf_has_groups() {
+  grep -E '^[[:space:]]*Groups[[:space:]]*=' "$CNF" 2>/dev/null | grep -q 'X25519MLKEM768' || return 1
+}
+
+patch_debian_cnf() {
+  local tmp
+  tmp="$(mktemp "${TMPDIR:-/tmp}/pqc-openssl.XXXXXX")"
+  if cnf_has_groups; then
+    echo "$CNF already sets Groups to X25519MLKEM768." >&2
+    rm -f "$tmp"
+    verify_neg
+    status applied "already set in openssl.cnf"
+    exit 0
+  fi
+  if [[ "$PQC_DRY_RUN" == "1" ]]; then
+    echo "Dry-run: would backup $CNF and set Groups = $GROUPS_LINE" >&2
+    rm -f "$tmp"
+    status applied "dry-run: would patch openssl.cnf"
+    exit 0
+  fi
+  if [[ ! -f "${CNF}.pqc.bak" ]]; then
+    cp -a "$CNF" "${CNF}.pqc.bak"
+    echo "Backed up $CNF -> ${CNF}.pqc.bak" >&2
+  fi
+  awk -v groups="$GROUPS_LINE" '
+    BEGIN { in_sd=0; done=0; saw_ssl_conf=0 }
+    /^\[system_default\]/ || /^\[system_default_sect\]/ {
+      in_sd=1; print; next
+    }
+    /^\[/ {
+      if (in_sd && !done) { print "Groups = " groups; done=1 }
+      in_sd=0
+    }
+    in_sd && /^[[:space:]]*Groups[[:space:]]*=/ {
+      print "Groups = " groups; done=1; next
+    }
+    /^\[ssl_conf\]/ { saw_ssl_conf=1 }
+    { print }
+    END {
+      if (!done) {
+        if (saw_ssl_conf) print ""
+        print "[system_default]"
+        print "Groups = " groups
+      }
+    }
+  ' "$CNF" > "$tmp"
+  mv -f "$tmp" "$CNF"
+  verify_neg
+  status applied "set Groups in $CNF"
+  exit 0
+}
+
+case "$family" in
+  fedora) apply_fedora ;;
+  debian)
+    if [[ ! -f "$CNF" ]]; then
+      echo "$CNF not found." >&2
+      status failed "$CNF missing"
+      exit 1
+    fi
+    patch_debian_cnf
+    ;;
+  *)
+    echo "Unsupported distro for system OpenSSL policy (need Fedora/RHEL or Debian/Ubuntu)." >&2
+    status skipped "unsupported distro"
+    exit 2
+    ;;
+esac
