@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitions revision="1.0" schemaVersion="1.0"
+                   xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <policyNamespaces>
+    <target prefix="pqcfirefox" namespace="Mozilla.Policies.PQC.Firefox" />
+    <using prefix="windows" namespace="Microsoft.Policies.Windows" />
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0" />
+  <supportedOn>
+    <definitions>
+      <definition name="SUPPORTED_FIREFOX124" displayName="$(string.SUPPORTED_FIREFOX124)" />
+    </definitions>
+  </supportedOn>
+  <categories>
+    <category name="PQC" displayName="$(string.PQC)" />
+  </categories>
+  <policies>
+    <policy name="SSLVersionMin" class="Both"
+            displayName="$(string.SSLVersionMin)"
+            explainText="$(string.SSLVersionMin_Explain)"
+            key="Software\Policies\Mozilla\Firefox"
+            valueName="SSLVersionMin">
+      <parentCategory ref="PQC" />
+      <supportedOn ref="SUPPORTED_FIREFOX124" />
+      <enabledValue>
+        <string>tls1.3</string>
+      </enabledValue>
+      <disabledValue>
+        <string>tls1</string>
+      </disabledValue>
+    </policy>
+    <policy name="PQCPreferences" class="Both"
+            displayName="$(string.PQCPreferences)"
+            explainText="$(string.PQCPreferences_Explain)"
+            presentation="$(presentation.PQCPreferences)"
+            key="Software\Policies\Mozilla\Firefox">
+      <parentCategory ref="PQC" />
+      <supportedOn ref="SUPPORTED_FIREFOX124" />
+      <elements>
+        <text id="Preferences" valueName="Preferences" required="true" maxLength="16384" />
+      </elements>
+    </policy>
+  </policies>
+</policyDefinitions>

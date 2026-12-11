@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitions revision="1.0" schemaVersion="1.0"
+                   xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <policyNamespaces>
+    <target prefix="pqcedge" namespace="Microsoft.Policies.PQC.Edge" />
+    <using prefix="windows" namespace="Microsoft.Policies.Windows" />
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0" />
+  <supportedOn>
+    <definitions>
+      <definition name="SUPPORTED_EDGE116" displayName="$(string.SUPPORTED_EDGE116)" />
+    </definitions>
+  </supportedOn>
+  <categories>
+    <category name="PQC" displayName="$(string.PQC)" />
+  </categories>
+  <policies>
+    <policy name="PostQuantumKeyAgreementEnabled" class="Both"
+            displayName="$(string.PostQuantumKeyAgreementEnabled)"
+            explainText="$(string.PostQuantumKeyAgreementEnabled_Explain)"
+            key="Software\Policies\Microsoft\Edge"
+            valueName="PostQuantumKeyAgreementEnabled">
+      <parentCategory ref="PQC" />
+      <supportedOn ref="SUPPORTED_EDGE116" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+  </policies>
+</policyDefinitions>

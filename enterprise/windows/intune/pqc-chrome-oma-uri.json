@@ -1,0 +1,8 @@
+{
+  "_comment": "Import in Intune: Devices > Configuration > Create > New policy > Windows 10 and later > Templates > Custom. Add one OMA-URI setting with the fields below. Chrome ADMX must already be ingested (or use the Settings catalog Chrome policy PostQuantumKeyAgreementEnabled). Value 1 locks hybrid ML-KEM on for Chrome 116+.",
+  "name": "PQC Chrome",
+  "description": "Lock Chrome PostQuantumKeyAgreementEnabled so hybrid X25519MLKEM768 cannot be turned off.",
+  "omaUri": "./Device/Vendor/MSFT/Policy/Config/chrome~Policy~googlechrome/PostQuantumKeyAgreementEnabled",
+  "dataType": "Integer",
+  "value": 1
+}

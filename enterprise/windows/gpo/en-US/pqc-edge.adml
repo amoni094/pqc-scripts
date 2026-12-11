@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources revision="1.0" schemaVersion="1.0"
+                           xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                           xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <displayName>PQC Edge</displayName>
+  <description>Lock Microsoft Edge hybrid post-quantum key agreement on.</description>
+  <resources>
+    <stringTable>
+      <string id="PQC">PQC</string>
+      <string id="SUPPORTED_EDGE116">Microsoft Edge 116 or later</string>
+      <string id="PostQuantumKeyAgreementEnabled">Enable post-quantum key agreement (ML-KEM)</string>
+      <string id="PostQuantumKeyAgreementEnabled_Explain">Sets PostQuantumKeyAgreementEnabled=1 under Software\Policies\Microsoft\Edge so Edge 116+ offers X25519MLKEM768. Does not affect servers that lack hybrid KEM.</string>
+    </stringTable>
+  </resources>
+</policyDefinitionResources>

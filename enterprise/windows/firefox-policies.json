@@ -1,0 +1,10 @@
+{
+  "policies": {
+    "Preferences": {
+      "security.tls.enable_kyber": { "Value": true, "Status": "locked" },
+      "security.tls.version.min": { "Value": 3, "Status": "locked" },
+      "security.tls.version.max": { "Value": 4, "Status": "locked" }
+    },
+    "SSLVersionMin": "tls1.3"
+  }
+}

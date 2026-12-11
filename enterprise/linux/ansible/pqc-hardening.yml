@@ -1,0 +1,251 @@
+---
+# PQC enterprise hardening for Linux.
+# Run from a clone of this repo:
+#   ansible-playbook -i inventory.ini enterprise/linux/ansible/pqc-hardening.yml
+# Dry-run:
+#   ansible-playbook -i inventory.ini enterprise/linux/ansible/pqc-hardening.yml -e pqc_dry_run=true
+# Tags: browsers, ssh, openssl, curl, audit
+#
+# Personal scripts live at repo linux/; this playbook copies them onto each
+# host into a tempfile dir (not /tmp by name) then executes.
+
+- name: PQC hardening (Linux)
+  hosts: linux
+  gather_facts: true
+  become: false
+  vars:
+    pqc_dry_run: false
+    pqc_repo_linux: "{{ playbook_dir }}/../../../linux"
+    pqc_enterprise_linux: "{{ playbook_dir }}/.."
+    pqc_firefox_policies_src: "{{ playbook_dir }}/../firefox-policies.json"
+    pqc_firefox_policies_dest: /etc/firefox/policies/policies.json
+  tasks:
+    - name: Require Linux
+      ansible.builtin.assert:
+        that:
+          - ansible_os_family in ["Debian", "RedHat", "Suse"] or ansible_system == "Linux"
+        fail_msg: "This playbook is Linux-only (got {{ ansible_system }})"
+
+    - name: Create private work directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: pqc-scripts-
+      register: pqc_work
+      become: true
+      tags: [always]
+
+    - name: Restrict work directory mode
+      ansible.builtin.file:
+        path: "{{ pqc_work.path }}"
+        mode: "0700"
+        state: directory
+      become: true
+      tags: [always]
+
+    - name: Copy personal linux scripts
+      ansible.builtin.copy:
+        src: "{{ pqc_repo_linux }}/"
+        dest: "{{ pqc_work.path }}/linux/"
+        mode: preserve
+        directory_mode: "0700"
+      become: true
+      tags: [browsers, ssh, openssl, curl]
+
+    - name: Copy enterprise linux scripts
+      ansible.builtin.copy:
+        src: "{{ pqc_enterprise_linux }}/"
+        dest: "{{ pqc_work.path }}/enterprise/"
+        mode: preserve
+        directory_mode: "0700"
+      become: true
+      tags: [ssh, audit]
+
+    - name: Make copied shell scripts executable
+      ansible.builtin.find:
+        paths: "{{ pqc_work.path }}"
+        patterns: "*.sh"
+        file_type: file
+      register: pqc_sh_files
+      become: true
+      tags: [browsers, ssh, openssl, curl, audit]
+
+    - name: Set executable bit on copied shell scripts
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        mode: "0750"
+      loop: "{{ pqc_sh_files.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+      become: true
+      tags: [browsers, ssh, openssl, curl, audit]
+
+    - name: Read OpenSSL version
+      ansible.builtin.command:
+        argv: ["openssl", "version"]
+      register: pqc_openssl_version
+      changed_when: false
+      failed_when: false
+      tags: [openssl]
+
+    - name: Parse OpenSSL version
+      ansible.builtin.set_fact:
+        pqc_openssl_ok: "{{ pqc_openssl_version.rc == 0 and (pqc_openssl_version.stdout | default('') is search('OpenSSL (3\\.[5-9]|3\\.[1-9][0-9]|[4-9]\\.)')) }}"
+      tags: [openssl]
+
+    - name: Run personal Firefox script (user)
+      ansible.builtin.command:
+        argv: "{{ [pqc_work.path + '/linux/enable-pqc-firefox.sh'] + (['--dry-run'] if pqc_dry_run | bool else []) }}"
+      environment:
+        PQC_DRY_RUN: "{{ '1' if pqc_dry_run | bool else '0' }}"
+      register: pqc_firefox
+      changed_when: pqc_firefox.stdout is search('applied\\|') and pqc_firefox.stdout is not search('already')
+      tags: [browsers]
+
+    - name: Run personal Thunderbird script (user)
+      ansible.builtin.command:
+        argv: "{{ [pqc_work.path + '/linux/enable-pqc-thunderbird.sh'] + (['--dry-run'] if pqc_dry_run | bool else []) }}"
+      environment:
+        PQC_DRY_RUN: "{{ '1' if pqc_dry_run | bool else '0' }}"
+      register: pqc_thunderbird
+      changed_when: false
+      tags: [browsers]
+
+    - name: Run personal Chrome policy script
+      ansible.builtin.command:
+        argv: "{{ [pqc_work.path + '/linux/enable-pqc-chrome.sh'] + (['--dry-run'] if pqc_dry_run | bool else []) }}"
+      environment:
+        PQC_DRY_RUN: "{{ '1' if pqc_dry_run | bool else '0' }}"
+      become: true
+      register: pqc_chrome
+      changed_when: false
+      tags: [browsers]
+
+    - name: Run personal Edge policy script
+      ansible.builtin.command:
+        argv: "{{ [pqc_work.path + '/linux/enable-pqc-edge.sh'] + (['--dry-run'] if pqc_dry_run | bool else []) }}"
+      environment:
+        PQC_DRY_RUN: "{{ '1' if pqc_dry_run | bool else '0' }}"
+      become: true
+      register: pqc_edge
+      changed_when: false
+      tags: [browsers]
+
+    - name: Ensure Firefox policies directory exists
+      ansible.builtin.file:
+        path: /etc/firefox/policies
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      become: true
+      when: not (pqc_dry_run | bool)
+      tags: [browsers]
+
+    - name: Fail if Firefox policies dest is a symlink
+      ansible.builtin.stat:
+        path: "{{ pqc_firefox_policies_dest }}"
+      register: pqc_ff_pol_stat
+      become: true
+      when: not (pqc_dry_run | bool)
+      tags: [browsers]
+
+    - name: Refuse to write Firefox policies through a symlink
+      ansible.builtin.fail:
+        msg: "Refusing to write through symlink {{ pqc_firefox_policies_dest }}"
+      when: not (pqc_dry_run | bool) and pqc_ff_pol_stat.stat.exists | default(false) and pqc_ff_pol_stat.stat.islnk | default(false)
+      tags: [browsers]
+
+    - name: Install Firefox enterprise policies.json
+      ansible.builtin.copy:
+        src: "{{ pqc_firefox_policies_src }}"
+        dest: "{{ pqc_firefox_policies_dest }}"
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      become: true
+      when: not (pqc_dry_run | bool)
+      tags: [browsers]
+
+    - name: Dry-run note for Firefox policies.json
+      ansible.builtin.debug:
+        msg: "Dry-run: would install {{ pqc_firefox_policies_dest }}"
+      when: pqc_dry_run | bool
+      tags: [browsers]
+
+    - name: Run personal OpenSSH client script
+      ansible.builtin.command:
+        argv: "{{ [pqc_work.path + '/linux/enable-pqc-ssh.sh'] + (['--dry-run'] if pqc_dry_run | bool else []) }}"
+      environment:
+        PQC_DRY_RUN: "{{ '1' if pqc_dry_run | bool else '0' }}"
+      become: true
+      register: pqc_ssh_client
+      changed_when: false
+      tags: [ssh]
+
+    - name: Run enterprise OpenSSH server script
+      ansible.builtin.command:
+        argv: "{{ [pqc_work.path + '/enterprise/enable-pqc-sshd.sh'] + (['--dry-run'] if pqc_dry_run | bool else []) }}"
+      environment:
+        PQC_DRY_RUN: "{{ '1' if pqc_dry_run | bool else '0' }}"
+      become: true
+      register: pqc_sshd
+      changed_when: false
+      tags: [ssh]
+
+    - name: Skip OpenSSL personal script when version < 3.5
+      ansible.builtin.debug:
+        msg: "Skipping enable-pqc-openssl.sh (need OpenSSL 3.5+; got {{ pqc_openssl_version.stdout | default('missing') }})"
+      when: not pqc_openssl_ok
+      tags: [openssl]
+
+    - name: Run personal OpenSSL groups script
+      ansible.builtin.command:
+        argv: "{{ [pqc_work.path + '/linux/enable-pqc-openssl.sh'] + (['--dry-run'] if pqc_dry_run | bool else []) }}"
+      environment:
+        PQC_DRY_RUN: "{{ '1' if pqc_dry_run | bool else '0' }}"
+      become: true
+      register: pqc_openssl
+      changed_when: false
+      when: pqc_openssl_ok | bool
+      tags: [openssl]
+
+    - name: Run personal curl script (user)
+      ansible.builtin.command:
+        argv: "{{ [pqc_work.path + '/linux/enable-pqc-curl.sh'] + (['--dry-run'] if pqc_dry_run | bool else []) }}"
+      environment:
+        PQC_DRY_RUN: "{{ '1' if pqc_dry_run | bool else '0' }}"
+      register: pqc_curl
+      changed_when: false
+      tags: [curl]
+
+    - name: Run read-only audit
+      ansible.builtin.command:
+        argv: ["{{ pqc_work.path }}/enterprise/check-pqc-status.sh", "--json"]
+      register: pqc_audit
+      changed_when: false
+      failed_when: false
+      tags: [audit]
+
+    - name: Per-host summary
+      ansible.builtin.debug:
+        msg:
+          - "host={{ inventory_hostname }}"
+          - "firefox={{ pqc_firefox.stdout | default('n/a') }}"
+          - "thunderbird={{ pqc_thunderbird.stdout | default('n/a') }}"
+          - "chrome={{ pqc_chrome.stdout | default('n/a') }}"
+          - "edge={{ pqc_edge.stdout | default('n/a') }}"
+          - "ssh_client={{ pqc_ssh_client.stdout | default('n/a') }}"
+          - "sshd={{ pqc_sshd.stdout | default('n/a') }}"
+          - "openssl={{ pqc_openssl.stdout | default('skipped') }}"
+          - "curl={{ pqc_curl.stdout | default('n/a') }}"
+          - "audit={{ pqc_audit.stdout | default('n/a') }}"
+      tags: [always]
+
+    - name: Remove work directory
+      ansible.builtin.file:
+        path: "{{ pqc_work.path }}"
+        state: absent
+      become: true
+      when: pqc_work.path is defined
+      tags: [always]

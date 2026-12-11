@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadType</key>
+      <string>com.mozilla.firefox</string>
+      <key>PayloadDisplayName</key>
+      <string>Firefox PQC Enterprise Policies</string>
+      <key>PayloadIdentifier</key>
+      <string>eu.amoni094.pqc.firefox.policies</string>
+      <key>PayloadUUID</key>
+      <string>9e4a3c12-6d8f-4e3c-b155-2e0f4a3c12e3</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>EnterprisePoliciesEnabled</key>
+      <true/>
+      <key>SSLVersionMin</key>
+      <string>tls1.3</string>
+      <key>Preferences</key>
+      <dict>
+        <key>security.tls.enable_kyber</key>
+        <dict>
+          <key>Value</key>
+          <true/>
+          <key>Status</key>
+          <string>locked</string>
+        </dict>
+        <key>security.tls.version.min</key>
+        <dict>
+          <key>Value</key>
+          <integer>3</integer>
+          <key>Status</key>
+          <string>locked</string>
+        </dict>
+        <key>security.tls.version.max</key>
+        <dict>
+          <key>Value</key>
+          <integer>4</integer>
+          <key>Status</key>
+          <string>locked</string>
+        </dict>
+      </dict>
+    </dict>
+  </array>
+  <key>PayloadDisplayName</key>
+  <string>PQC Firefox</string>
+  <key>PayloadIdentifier</key>
+  <string>eu.amoni094.pqc.firefox</string>
+  <key>PayloadOrganization</key>
+  <string>pqc-scripts</string>
+  <key>PayloadRemovalDisallowed</key>
+  <false/>
+  <key>PayloadScope</key>
+  <string>System</string>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>9e4a3c12-6d8f-4e3c-b155-2e0f4a3c12e2</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>
