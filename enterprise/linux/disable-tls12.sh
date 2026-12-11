@@ -187,6 +187,7 @@ apply_debian() {
   fi
   local tmp
   tmp="$(mktemp "$(dirname "$CNF")/.openssl.cnf.pqc.XXXXXX")" || exit 1
+  trap 'rm -f "$tmp"' EXIT
   if ! awk '
     BEGIN { in_sd=0; done=0 }
     { sub(/\r$/, "") }
@@ -222,6 +223,7 @@ apply_debian() {
     exit 1
   fi
   mv -f "$tmp" "$CNF"
+  trap - EXIT
   status applied "set MinProtocol = TLSv1.3 in $CNF"
   exit 0
 }

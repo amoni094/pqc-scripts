@@ -23,6 +23,8 @@ case "${PQC_DRY_RUN}" in true|yes|YES|TRUE) PQC_DRY_RUN=1 ;; esac
 status() { printf '%s\n' "$1|$2"; }
 
 echo "WARNING: HostKeyAlgorithms change will reject ssh-rsa client keys. Ensure all clients use Ed25519 or ECDSA keys first." >&2
+echo "WARNING: Dropping ssh-rsa does not disconnect currently-authenticated sessions; future logins presenting ssh-rsa keys will fail." >&2
+echo "WARNING: launchctl kickstart -k restarts sshd and WILL disconnect active SSH sessions." >&2
 
 SSHD=""
 for c in /usr/sbin/sshd "$(command -v sshd 2>/dev/null || true)"; do
@@ -127,6 +129,7 @@ cp -a "$SSHD_CONFIG" "$ROLLBACK"
 
 DIR="$(dirname "$SSHD_CONFIG")"
 tmp="$(mktemp "$DIR/.sshd_config.pqc.XXXXXX")" || exit 1
+trap 'rm -f "$tmp"' EXIT
 chmod 600 "$tmp"
 
 if ! awk -v kex="$KEX" -v hk="$HOSTKEYS" -v cip="$CIPHERS" -v macs="$MACS" '
@@ -164,13 +167,23 @@ if [[ -L "$SSHD_CONFIG" || -d "$SSHD_CONFIG" ]]; then
 fi
 
 mv -f "$tmp" "$SSHD_CONFIG"
+trap - EXIT
 
 if ! "$SSHD" -t -f "$SSHD_CONFIG"; then
   echo "sshd -t failed; restoring $ROLLBACK" >&2
   if [[ -f "$ROLLBACK" && ! -L "$ROLLBACK" ]]; then
     cp -a "$ROLLBACK" "$SSHD_CONFIG"
+  else
+    echo "Rollback copy missing or not a regular file." >&2
+    status failed "sshd -t failed; rollback copy unavailable"
+    exit 1
   fi
-  status failed "sshd -t failed; rolled back"
+  if ! "$SSHD" -t -f "$SSHD_CONFIG"; then
+    echo "sshd -t still fails after restoring $ROLLBACK" >&2
+    status failed "sshd -t failed; rollback restored but still invalid"
+    exit 1
+  fi
+  status failed "sshd -t failed; rolled back and re-tested OK"
   exit 1
 fi
 

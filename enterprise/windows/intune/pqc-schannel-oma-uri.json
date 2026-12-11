@@ -1,10 +1,10 @@
 {
-  "_comment": "Intune has no first-class TlsEccCurve CSP. Two supported paths: (1) deploy enterprise/windows/gpo/pqc-schannel.ps1 as an Intune Platform script / Remediation running as SYSTEM; (2) Custom OMA-URI below targeting the policy ECC curve order key (REG_MULTI_SZ encoded as a newline-separated string). Do not use this OMA-URI to disable TLS 1.2.",
+  "_comment": "Intune has no first-class TlsEccCurve CSP. Preferred path: deploy enterprise/windows/gpo/pqc-schannel.ps1 as an Intune Platform script / Remediation running as SYSTEM. Fallback Custom OMA-URI targets the Cryptography ADMX SSLCurveOrder policy (string XML with &#xF000; as REG_MULTI_SZ separator). Do not use this OMA-URI to disable TLS 1.2.",
   "name": "PQC Schannel ECC",
   "description": "Prefer x25519_mlkem768 then secp256r1_mlkem768 for Schannel (Win11 24H2+). Keep classical curves after the hybrids.",
-  "omaUri": "./Device/Vendor/MSFT/Policy/Config/ADMX_Cryptography/SSLCurveOrder_EccCurves",
+  "omaUri": "./Device/Vendor/MSFT/Policy/Config/ADMX_Cryptography/SSLCurveOrder",
   "dataType": "String",
-  "value": "x25519_mlkem768\nsecp256r1_mlkem768\ncurve25519\nnistP256",
+  "value": "<enabled/><data id=\"EccCurves\" value=\"x25519_mlkem768&#xF000;secp256r1_mlkem768&#xF000;curve25519&#xF000;nistP256\"/>",
   "registryFallback": {
     "hive": "HKLM",
     "key": "SOFTWARE\\Policies\\Microsoft\\Cryptography\\Configuration\\SSL\\00010003",

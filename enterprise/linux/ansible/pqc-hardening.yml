@@ -31,15 +31,16 @@
         state: directory
         prefix: pqc-scripts-
       register: pqc_work
-      become: true
+      become: false
       tags: [always]
 
     - name: Restrict work directory mode
       ansible.builtin.file:
         path: "{{ pqc_work.path }}"
-        mode: "0700"
+        mode: "0750"
+        owner: "{{ ansible_user_id }}"
         state: directory
-      become: true
+      become: false
       tags: [always]
 
     - name: Copy personal linux scripts
@@ -47,8 +48,8 @@
         src: "{{ pqc_repo_linux }}/"
         dest: "{{ pqc_work.path }}/linux/"
         mode: preserve
-        directory_mode: "0700"
-      become: true
+        directory_mode: "0750"
+      become: false
       tags: [browsers, ssh, openssl, curl]
 
     - name: Copy enterprise linux scripts
@@ -56,8 +57,8 @@
         src: "{{ pqc_enterprise_linux }}/"
         dest: "{{ pqc_work.path }}/enterprise/"
         mode: preserve
-        directory_mode: "0700"
-      become: true
+        directory_mode: "0750"
+      become: false
       tags: [ssh, audit]
 
     - name: Make copied shell scripts executable
@@ -66,7 +67,7 @@
         patterns: "*.sh"
         file_type: file
       register: pqc_sh_files
-      become: true
+      become: false
       tags: [browsers, ssh, openssl, curl, audit]
 
     - name: Set executable bit on copied shell scripts
@@ -76,7 +77,7 @@
       loop: "{{ pqc_sh_files.files }}"
       loop_control:
         label: "{{ item.path }}"
-      become: true
+      become: false
       tags: [browsers, ssh, openssl, curl, audit]
 
     - name: Read OpenSSL version
@@ -196,7 +197,7 @@
     - name: Skip OpenSSL personal script when version < 3.5
       ansible.builtin.debug:
         msg: "Skipping enable-pqc-openssl.sh (need OpenSSL 3.5+; got {{ pqc_openssl_version.stdout | default('missing') }})"
-      when: not pqc_openssl_ok
+      when: not (pqc_openssl_ok | default(false) | bool)
       tags: [openssl]
 
     - name: Run personal OpenSSL groups script
@@ -246,6 +247,6 @@
       ansible.builtin.file:
         path: "{{ pqc_work.path }}"
         state: absent
-      become: true
+      become: false
       when: pqc_work.path is defined
       tags: [always]

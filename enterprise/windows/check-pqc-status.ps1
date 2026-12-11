@@ -261,10 +261,13 @@ if ($mode -eq 'human') {
     Write-Output ""
     Write-Output "overall=$overall  hostname=$hn  os=$os  time=$ts"
 } elseif ($mode -eq 'siem') {
-    Write-Output "timestamp=$ts hostname=$hn os=$os overall=$overall"
+    $hnSiem = ($hn -replace '[\r\n\t]+', ' ' -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]', '')
+    $osSiem = ($os -replace '[\r\n\t]+', ' ' -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]', '')
+    Write-Output "timestamp=$ts hostname=$hnSiem os=$osSiem overall=$overall"
     foreach ($k in $checks.Keys) {
-        $d = ($checks[$k].detail -replace '[\r\n]+', ' ')
-        Write-Output "checks.$k.status=$($checks[$k].status) checks.$k.detail=$d"
+        $d = ($checks[$k].detail -replace '[\r\n\t]+', ' ' -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]', '')
+        $st = ($checks[$k].status -replace '[\r\n\t]+', ' ')
+        Write-Output "checks.$k.status=$st checks.$k.detail=$d"
     }
 } else {
     $obj = [ordered]@{

@@ -37,6 +37,8 @@ function Test-RegularFile {
 }
 
 Write-Warning 'HostKeyAlgorithms change will reject ssh-rsa client keys. Ensure all clients use Ed25519 or ECDSA keys first.'
+Write-Warning 'Dropping ssh-rsa does not disconnect currently-authenticated sessions; future logins presenting ssh-rsa keys will fail.'
+Write-Warning 'Restart-Service sshd WILL disconnect active SSH sessions.'
 
 $sshdCmd = Get-Command sshd -ErrorAction SilentlyContinue
 if (-not $sshdCmd) {
@@ -179,8 +181,19 @@ $test = & $sshdPath -t -f $cfg 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0) {
     Write-Host "sshd -t failed; restoring $rollback"
     Write-Host $test
-    if (Test-RegularFile $rollback) { Copy-Item -LiteralPath $rollback -Destination $cfg -Force }
-    Write-PqcStatus failed 'sshd -t failed; rolled back'
+    if (Test-RegularFile $rollback) {
+        Copy-Item -LiteralPath $rollback -Destination $cfg -Force
+        $retest = & $sshdPath -t -f $cfg 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "sshd -t still fails after restoring $rollback"
+            Write-Host $retest
+            Write-PqcStatus failed 'sshd -t failed; rollback restored but still invalid'
+            exit 1
+        }
+        Write-PqcStatus failed 'sshd -t failed; rolled back and re-tested OK'
+        exit 1
+    }
+    Write-PqcStatus failed 'sshd -t failed; rollback copy unavailable'
     exit 1
 }
 

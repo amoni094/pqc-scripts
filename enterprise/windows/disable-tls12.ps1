@@ -126,11 +126,46 @@ if ($DryRun) {
     exit 0
 }
 
-if (-not (Test-Path -LiteralPath $path)) {
-    New-Item -Path $path -Force | Out-Null
+$hadKey = Test-Path -LiteralPath $path
+$origEnabled = $null
+$origDisabled = $null
+if ($hadKey) {
+    try {
+        $p = Get-ItemProperty -LiteralPath $path
+        if ($null -ne $p.PSObject.Properties['Enabled']) { $origEnabled = $p.Enabled }
+        if ($null -ne $p.PSObject.Properties['DisabledByDefault']) { $origDisabled = $p.DisabledByDefault }
+    } catch { }
 }
-New-ItemProperty -LiteralPath $path -Name 'Enabled' -PropertyType DWord -Value 0 -Force | Out-Null
-New-ItemProperty -LiteralPath $path -Name 'DisabledByDefault' -PropertyType DWord -Value 1 -Force | Out-Null
+
+try {
+    if (-not $hadKey) {
+        New-Item -Path $path -Force | Out-Null
+    }
+    New-ItemProperty -LiteralPath $path -Name 'Enabled' -PropertyType DWord -Value 0 -Force | Out-Null
+    New-ItemProperty -LiteralPath $path -Name 'DisabledByDefault' -PropertyType DWord -Value 1 -Force | Out-Null
+} catch {
+    Write-Host "Registry write failed; rolling back. $($_.Exception.Message)"
+    try {
+        if (-not $hadKey) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+        } else {
+            if ($null -ne $origEnabled) {
+                New-ItemProperty -LiteralPath $path -Name 'Enabled' -PropertyType DWord -Value $origEnabled -Force | Out-Null
+            } elseif (Get-ItemProperty -LiteralPath $path -Name 'Enabled' -ErrorAction SilentlyContinue) {
+                Remove-ItemProperty -LiteralPath $path -Name 'Enabled' -Force -ErrorAction SilentlyContinue
+            }
+            if ($null -ne $origDisabled) {
+                New-ItemProperty -LiteralPath $path -Name 'DisabledByDefault' -PropertyType DWord -Value $origDisabled -Force | Out-Null
+            } elseif (Get-ItemProperty -LiteralPath $path -Name 'DisabledByDefault' -ErrorAction SilentlyContinue) {
+                Remove-ItemProperty -LiteralPath $path -Name 'DisabledByDefault' -Force -ErrorAction SilentlyContinue
+            }
+        }
+    } catch {
+        Write-Host "Rollback also failed: $($_.Exception.Message)"
+    }
+    Write-PqcStatus failed "registry write failed: $($_.Exception.Message)"
+    exit 1
+}
 Write-Host 'Schannel TLS 1.2 Client: Enabled=0 DisabledByDefault=1'
 Write-PqcStatus applied 'disabled TLS 1.2 client (Schannel)'
 exit 0

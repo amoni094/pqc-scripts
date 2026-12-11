@@ -1,8 +1,8 @@
 {
-  "_comment": "Import in Intune: Devices > Configuration > Create > New policy > Windows 10 and later > Templates > Custom. Add one OMA-URI setting with the fields below. Prefer Settings catalog > Microsoft Edge > PostQuantumKeyAgreementEnabled when the catalog exposes it. Value 1 locks hybrid ML-KEM on for Edge 116+.",
+  "_comment": "Import in Intune: Devices > Configuration > Create > New policy > Windows 10 and later > Templates > Custom. ADMX-backed Policy CSP values MUST be String XML, not Integer. Prefer Settings catalog > Microsoft Edge > PostQuantumKeyAgreementEnabled when the catalog exposes it.",
   "name": "PQC Edge",
   "description": "Lock Edge PostQuantumKeyAgreementEnabled so hybrid X25519MLKEM768 cannot be turned off.",
   "omaUri": "./Device/Vendor/MSFT/Policy/Config/microsoft_edge~Policy~microsoft_edge/PostQuantumKeyAgreementEnabled",
-  "dataType": "Integer",
-  "value": 1
+  "dataType": "String",
+  "value": "<enabled/>"
 }

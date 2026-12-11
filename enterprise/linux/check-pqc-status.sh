@@ -119,15 +119,15 @@ fi
 pref_ok_in_file() {
   local f=$1
   readable_file "$f" || return 1
-  grep -Eq 'security\.tls\.enable_kyber["'\'']?[[:space:],)]' "$f" 2>/dev/null || return 1
-  grep -Eq 'enable_kyber.*,?[[:space:]]*true|enable_kyber["'\'']?[[:space:]]*[:=][[:space:]]*true' "$f" 2>/dev/null || \
-    grep -Fq 'security.tls.enable_kyber' "$f" || return 1
+  grep -Fq 'security.tls.enable_kyber' "$f" 2>/dev/null || return 1
+  grep -Eq 'enable_kyber.*,?[[:space:]]*true|enable_kyber["'\''"]?[[:space:]]*[:=][[:space:]]*true' "$f" 2>/dev/null || return 1
   grep -Eq 'security\.tls\.version\.min' "$f" 2>/dev/null || return 1
   grep -Eq 'security\.tls\.version\.max' "$f" 2>/dev/null || return 1
-  grep -Eq 'version\.min["'\'',) ]+[:=]?[[:space:]]*3|version\.min.*,[[:space:]]*3' "$f" 2>/dev/null || return 1
-  grep -Eq 'version\.max["'\'',) ]+[:=]?[[:space:]]*4|version\.max.*,[[:space:]]*4' "$f" 2>/dev/null || return 1
+  grep -Eq 'version\.min["'\''",) ]+[:=]?[[:space:]]*3|version\.min.*,[[:space:]]*3' "$f" 2>/dev/null || return 1
+  grep -Eq 'version\.max["'\''",) ]+[:=]?[[:space:]]*4|version\.max.*,[[:space:]]*4' "$f" 2>/dev/null || return 1
   return 0
 }
+
 
 mozilla_profiles_ok() {
   local kind=$1
@@ -322,6 +322,10 @@ elif [[ "$skip_n" -gt 0 ]]; then
   overall="partial"
 fi
 
+siem_esc() {
+  printf '%s' "${1-}" | tr '\n\r\t' '   ' | tr -d '\000-\010\013\014\016-\037'
+}
+
 ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 hn="$(hostname 2>/dev/null || printf unknown)"
 os_name="linux"
@@ -338,9 +342,9 @@ if [[ "$MODE" == "human" ]]; then
   done
   printf '\noverall=%s  hostname=%s  os=%s  time=%s\n' "$overall" "$hn" "$os_name" "$ts"
 elif [[ "$MODE" == "siem" ]]; then
-  printf 'timestamp=%s hostname=%s os=%s overall=%s\n' "$ts" "$hn" "$os_name" "$overall"
+  printf 'timestamp=%s hostname=%s os=%s overall=%s\n' "$(siem_esc "$ts")" "$(siem_esc "$hn")" "$(siem_esc "$os_name")" "$(siem_esc "$overall")"
   for k in "${KEYS[@]}"; do
-    printf 'checks.%s.status=%s checks.%s.detail=%s\n' "$k" "${ST[$k]}" "$k" "${DETAIL[$k]//$'\n'/ }"
+    printf 'checks.%s.status=%s checks.%s.detail=%s\n' "$k" "$(siem_esc "${ST[$k]}")" "$k" "$(siem_esc "${DETAIL[$k]}")"
   done
 else
   printf '{'

@@ -308,6 +308,10 @@ elif [[ "$skip_n" -gt 0 ]]; then
   overall="partial"
 fi
 
+siem_esc() {
+  printf '%s' "${1-}" | tr '\n\r\t' '   ' | tr -d '\000-\010\013\014\016-\037'
+}
+
 ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 hn="$(hostname 2>/dev/null || printf unknown)"
 os_name="macos"
@@ -321,10 +325,9 @@ if [[ "$MODE" == "human" ]]; then
   done
   printf '\noverall=%s  hostname=%s  os=%s  time=%s\n' "$overall" "$hn" "$os_name" "$ts"
 elif [[ "$MODE" == "siem" ]]; then
-  printf 'timestamp=%s hostname=%s os=%s overall=%s\n' "$ts" "$hn" "$os_name" "$overall"
+  printf 'timestamp=%s hostname=%s os=%s overall=%s\n' "$(siem_esc "$ts")" "$(siem_esc "$hn")" "$(siem_esc "$os_name")" "$(siem_esc "$overall")"
   for k in $KEYS; do
-    d="$(get_detail "$k")"
-    printf 'checks.%s.status=%s checks.%s.detail=%s\n' "$k" "$(get_st "$k")" "$k" "${d//$'\n'/ }"
+    printf 'checks.%s.status=%s checks.%s.detail=%s\n' "$k" "$(siem_esc "$(get_st "$k")")" "$k" "$(siem_esc "$(get_detail "$k")")"
   done
 else
   printf '{'

@@ -74,6 +74,14 @@ $destEn = Join-Path $destRoot 'en-US'
 $gpoName = 'PQC Hardening'
 $ffPrefs = '{"security.tls.enable_kyber":{"Value":true,"Status":"locked"},"security.tls.version.min":{"Value":3,"Status":"locked"},"security.tls.version.max":{"Value":4,"Status":"locked"}}'
 
+if ($OU) {
+    if ($OU -match '[\r\n]' -or $OU -notmatch '^(OU|DC|CN)=.+(,(OU|DC|CN)=.+)+$') {
+        Write-Host 'Invalid -OU: expected a distinguishedName such as OU=Workstations,DC=example,DC=com'
+        Write-PqcStatus failed 'invalid -OU distinguishedName'
+        exit 1
+    }
+}
+
 if ($DryRun) {
     Write-Host "Dry-run: would copy ADMX -> $destRoot and ADML -> $destEn"
     Write-Host "Dry-run: would New-GPO -Name '$gpoName' and link to domain root or -OU"
