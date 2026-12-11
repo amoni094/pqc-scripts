@@ -28,12 +28,6 @@ function Test-IsAdmin {
     return $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-if (-not (Test-IsAdmin)) {
-    Write-Host 'Must run as Administrator.'
-    Write-PqcStatus failed 'not running as Administrator'
-    exit 1
-}
-
 $build = 0
 try {
     $build = [int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber
@@ -43,6 +37,18 @@ try {
 if ($build -lt 26100) {
     Write-Host "OS build $build < 26100 — need Windows 11 24H2+ for Schannel ML-KEM."
     Write-PqcStatus failed "OS build $build < 26100 (need Win11 24H2+)"
+    exit 1
+}
+
+if (-not (Test-IsAdmin)) {
+    if ($DryRun) {
+        Write-Host "Dry-run: would Enable-TlsEccCurve -Name 'x25519_mlkem768' -Position 0 (needs Administrator)"
+        Write-Host "Dry-run: would Enable-TlsEccCurve -Name 'secp256r1_mlkem768' -Position 1"
+        Write-PqcStatus applied 'dry-run: would prefer x25519_mlkem768'
+        exit 0
+    }
+    Write-Host 'Must run as Administrator.'
+    Write-PqcStatus failed 'not running as Administrator'
     exit 1
 }
 

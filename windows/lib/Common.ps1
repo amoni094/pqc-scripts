@@ -102,9 +102,19 @@ function Merge-PqcUserJs {
     }
     $text = ((($kept + $PrefLines) -join "`n") + "`n")
     $enc = New-Object System.Text.UTF8Encoding $false
-    $tmp = $Path + '.pqc.tmp'
-    [System.IO.File]::WriteAllText($tmp, $text, $enc)
-    Move-Item -LiteralPath $tmp -Destination $Path -Force
+    $tmp = [System.IO.Path]::GetTempFileName()
+    try {
+        [System.IO.File]::WriteAllText($tmp, $text, $enc)
+        if (Test-Path -LiteralPath $Path) {
+            Test-NotReparse $Path
+            $item = Get-Item -LiteralPath $Path -Force
+            if ($item.PSIsContainer) { throw "user.js path is a directory: $Path" }
+        }
+        Move-Item -LiteralPath $tmp -Destination $Path -Force
+    } catch {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+        throw
+    }
 }
 
 function Add-PqcUniqueDir {
@@ -126,6 +136,9 @@ function Get-PqcMozillaProfiles {
         foreach ($line in [System.IO.File]::ReadAllLines($ini)) {
             if ($line -match '^\s*\[') {
                 if ($path) {
+                    if ($path -match '(^|[\\/])\.\.([\\/]|$)') { $path = $null }
+                }
+                if ($path) {
                     $dir = if ($isRel) { Join-Path $Root $path } else { $path }
                     $leaf = Split-Path -Leaf $dir
                     if ($isDefault -or $leaf -match '\.(default-release|default-esr|default)$') {
@@ -136,8 +149,11 @@ function Get-PqcMozillaProfiles {
                 continue
             }
             if ($line -match '^\s*IsRelative=(\d)') { $isRel = $Matches[1] -eq '1'; continue }
-            if ($line -match '^\s*Path=(.+)$') { $path = $Matches[1].Trim(); continue }
+            if ($line -match '^\s*Path=(.+)$') { $path = $Matches[1].Trim().TrimEnd([char]13); continue }
             if ($line -match '^\s*Default=1') { $isDefault = $true; continue }
+        }
+        if ($path) {
+            if ($path -match '(^|[\\/])\.\.([\\/]|$)') { $path = $null }
         }
         if ($path) {
             $dir = if ($isRel) { Join-Path $Root $path } else { $path }
@@ -318,16 +334,17 @@ function Invoke-PqcChrome {
         if ($RequireInstalled) { return @{ Status = 'failed'; Detail = 'Chrome not found' } }
         return @{ Status = 'skipped'; Detail = 'not installed' }
     }
-    if (-not (Test-PqcAdmin)) {
-        if ($script:PqcDryRun) {
-            return @{ Status = 'applied'; Detail = 'would set policy (needs Administrator to actually write)' }
-        }
-        return @{ Status = 'failed'; Detail = 'needs Administrator to write HKLM policy' }
-    }
     $major = 0
     if ($ver -and $ver -match '^(\d+)') { $major = [int]$Matches[1] }
     if ($major -gt 0 -and $major -lt 116) {
         return @{ Status = 'failed'; Detail = "Chrome $ver is older than 116; policy not written" }
+    }
+    if (-not (Test-PqcAdmin)) {
+        if ($script:PqcDryRun) {
+            $vlabel = $(if ($ver) { "v$ver" } else { 'version unknown' })
+            return @{ Status = 'applied'; Detail = "would set policy (needs Administrator to actually write) ($vlabel detected)" }
+        }
+        return @{ Status = 'failed'; Detail = 'needs Administrator to write HKLM policy' }
     }
     try {
         Set-PqcDword -Key 'HKLM:\SOFTWARE\Policies\Google\Chrome' -Name 'PostQuantumKeyAgreementEnabled' -Value 1
@@ -346,14 +363,20 @@ function Invoke-PqcEdge {
         if ($RequireInstalled) { return @{ Status = 'failed'; Detail = 'Edge not found' } }
         return @{ Status = 'skipped'; Detail = 'not installed' }
     }
+    $ver = $null
+    try { $ver = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion } catch { }
+    $major = 0
+    if ($ver -and $ver -match '^(\d+)') { $major = [int]$Matches[1] }
+    if ($major -gt 0 -and $major -lt 116) {
+        return @{ Status = 'failed'; Detail = "Edge $ver is older than 116; policy not written" }
+    }
     if (-not (Test-PqcAdmin)) {
         if ($script:PqcDryRun) {
-            return @{ Status = 'applied'; Detail = 'would set policy (needs Administrator to actually write)' }
+            $vlabel = $(if ($ver) { "v$ver" } else { 'version unknown' })
+            return @{ Status = 'applied'; Detail = "would set policy (needs Administrator to actually write) ($vlabel detected)" }
         }
         return @{ Status = 'failed'; Detail = 'needs Administrator to write HKLM policy' }
     }
-    $ver = $null
-    try { $ver = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion } catch { }
     try {
         Set-PqcDword -Key 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Name 'PostQuantumKeyAgreementEnabled' -Value 1
     } catch {

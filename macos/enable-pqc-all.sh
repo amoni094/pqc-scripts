@@ -53,14 +53,21 @@ pqc_run_helper() {
     rc=$?
   else
     url="https://raw.githubusercontent.com/amoni094/pqc-scripts/main/macos/$name"
-    tmp="$(mktemp "${TMPDIR:-/tmp}/pqc-helper.XXXXXX")"
+    tmp="$(mktemp "${TMPDIR:-/tmp}/pqc-helper.XXXXXX")" || { set -e; printf '%s\n' "skipped|could not fetch $name"; return 0; }
     if command -v curl >/dev/null 2>&1; then
       curl -fsSL "$url" -o "$tmp"
     elif command -v wget >/dev/null 2>&1; then
       wget -qO "$tmp" "$url"
     else
+      rm -f "$tmp"
       set -e
       printf '%s\n' "skipped|could not fetch $name"
+      return 0
+    fi
+    if [[ ! -s "$tmp" ]]; then
+      rm -f "$tmp"
+      set -e
+      printf '%s\n' "failed|fetched $name was empty"
       return 0
     fi
     out="$(bash "$tmp" "${extra[@]}")"

@@ -14,20 +14,20 @@ case "${PQC_DRY_RUN}" in true|yes|YES|TRUE) PQC_DRY_RUN=1 ;; esac
 
 status() { printf '%s\n' "$1|$2"; }
 
-if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
-  echo "Must run as root (sudo). Aborting." >&2
-  status failed "not root"
-  exit 1
-fi
-
 if ! command -v openssl >/dev/null 2>&1; then
   echo "openssl not found. Aborting." >&2
   status failed "openssl not found"
   exit 1
 fi
 
+openssl_id="$(openssl version 2>/dev/null | awk '{print $1}')"
 openssl_ver="$(openssl version 2>/dev/null | awk '{print $2}')"
 openssl_ver="${openssl_ver%%[^0-9.]*}"
+if [[ "$openssl_id" != "OpenSSL" ]]; then
+  echo "Not OpenSSL (${openssl_id:-unknown} ${openssl_ver:-}). Skipping system policy." >&2
+  status skipped "not OpenSSL (${openssl_id:-unknown})"
+  exit 2
+fi
 if [[ -z "$openssl_ver" ]]; then
   echo "Could not parse openssl version. Aborting." >&2
   status failed "unparsed openssl version"
@@ -65,6 +65,17 @@ PMOD="/etc/crypto-policies/policies/modules/PQC.pmod"
 PMOD_BODY="set_tls_groups@OPENSSL = ${GROUPS_LINE}"
 CNF="/etc/ssl/openssl.cnf"
 
+if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+  if [[ "$PQC_DRY_RUN" == "1" ]]; then
+    echo "Dry-run: would apply OpenSSL $openssl_ver policy ($family) as root" >&2
+    status applied "dry-run: would set OpenSSL PQC policy"
+    exit 0
+  fi
+  echo "Must run as root (sudo). Aborting." >&2
+  status failed "not root"
+  exit 1
+fi
+
 verify_neg() {
   echo "Verify (openssl s_client cloudflare.com:443):" >&2
   if command -v timeout >/dev/null 2>&1; then
@@ -83,39 +94,68 @@ apply_fedora() {
     status failed "update-crypto-policies missing"
     exit 1
   fi
-  local already=0
+  case "$current" in
+    FIPS|FIPS:*)
+      echo "Active crypto policy is $current; not mixing PQC module." >&2
+      status skipped "FIPS crypto policy left unchanged"
+      exit 2
+      ;;
+  esac
+  local already=0 new="$current"
+  if [[ "$current" != *PQC* ]]; then
+    if [[ -n "$current" ]]; then
+      new="${current}:PQC"
+    else
+      new="DEFAULT:PQC"
+    fi
+  fi
   if [[ -f "$PMOD" ]] && grep -qxF "$PMOD_BODY" "$PMOD" 2>/dev/null; then
-    case "$current" in
-      *PQC*) already=1 ;;
-    esac
+    if [[ "$current" == *PQC* ]]; then
+      already=1
+    fi
   fi
   if [[ "$already" -eq 1 ]]; then
-    echo "Crypto policy already DEFAULT:PQC with X25519MLKEM768." >&2
+    echo "Crypto policy already ${current} with X25519MLKEM768." >&2
     verify_neg
-    status applied "already DEFAULT:PQC"
+    status applied "already ${current}"
     exit 0
   fi
   if [[ "$PQC_DRY_RUN" == "1" ]]; then
     echo "Dry-run: would write $PMOD" >&2
-    echo "Dry-run: would run update-crypto-policies --set DEFAULT:PQC" >&2
-    status applied "dry-run: would set DEFAULT:PQC"
+    echo "Dry-run: would run update-crypto-policies --set $new" >&2
+    status applied "dry-run: would set $new"
     exit 0
   fi
   mkdir -p "$(dirname "$PMOD")"
+  if [[ -L "$PMOD" ]]; then
+    echo "Refusing to write through symlink: $PMOD" >&2
+    status failed "PQC.pmod is a symlink"
+    exit 1
+  fi
   printf '%s\n' "$PMOD_BODY" > "$PMOD"
-  update-crypto-policies --set DEFAULT:PQC
+  update-crypto-policies --set "$new"
   verify_neg
-  status applied "set DEFAULT:PQC (X25519MLKEM768)"
+  status applied "set $new (X25519MLKEM768)"
   exit 0
 }
 
 cnf_has_groups() {
-  grep -E '^[[:space:]]*Groups[[:space:]]*=' "$CNF" 2>/dev/null | grep -q 'X25519MLKEM768' || return 1
+  tr -d '\r' < "$CNF" 2>/dev/null | grep -E '^[[:space:]]*Groups[[:space:]]*=' | grep -q 'X25519MLKEM768' || return 1
 }
 
 patch_debian_cnf() {
   local tmp
-  tmp="$(mktemp "${TMPDIR:-/tmp}/pqc-openssl.XXXXXX")"
+  if [[ -L "$CNF" ]]; then
+    echo "Refusing to write through symlink: $CNF" >&2
+    status failed "openssl.cnf is a symlink"
+    exit 1
+  fi
+  if [[ -d "$CNF" ]]; then
+    echo "openssl.cnf path is a directory: $CNF" >&2
+    status failed "openssl.cnf is a directory"
+    exit 1
+  fi
+  tmp="$(mktemp "${TMPDIR:-/tmp}/pqc-openssl.XXXXXX")" || exit 1
   if cnf_has_groups; then
     echo "$CNF already sets Groups to X25519MLKEM768." >&2
     rm -f "$tmp"
@@ -133,8 +173,9 @@ patch_debian_cnf() {
     cp -a "$CNF" "${CNF}.pqc.bak"
     echo "Backed up $CNF -> ${CNF}.pqc.bak" >&2
   fi
-  awk -v groups="$GROUPS_LINE" '
+  if ! awk -v groups="$GROUPS_LINE" '
     BEGIN { in_sd=0; done=0; saw_ssl_conf=0 }
+    { sub(/\r$/, "") }
     /^\[system_default\]/ || /^\[system_default_sect\]/ {
       in_sd=1; print; next
     }
@@ -154,7 +195,24 @@ patch_debian_cnf() {
         print "Groups = " groups
       }
     }
-  ' "$CNF" > "$tmp"
+  ' "$CNF" > "$tmp"; then
+    rm -f "$tmp"
+    echo "Failed to patch $CNF" >&2
+    status failed "awk patch failed"
+    exit 1
+  fi
+  if [[ ! -s "$tmp" ]]; then
+    rm -f "$tmp"
+    echo "Refusing to replace $CNF with empty patch output" >&2
+    status failed "empty openssl.cnf patch"
+    exit 1
+  fi
+  if [[ -L "$CNF" || -d "$CNF" ]]; then
+    rm -f "$tmp"
+    echo "Refusing to replace non-regular file: $CNF" >&2
+    status failed "openssl.cnf is not a regular file"
+    exit 1
+  fi
   mv -f "$tmp" "$CNF"
   verify_neg
   status applied "set Groups in $CNF"

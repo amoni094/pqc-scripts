@@ -13,3 +13,12 @@ High and medium issues from two adversarial passes were fixed in the scripts. Le
 - Outlook (new Appx) and classic `OUTLOOK.EXE` both go through Schannel on Windows; neither gets a unique PQC pref.
 - Bootstrap loaders are duplicated at the top of each wrapper so a single piped file can still find `lib/`.
 - No backup copy of `user.js` is kept; merge is idempotent and strips only the three PQC prefs.
+- Piped fetch of helpers/common still has no content hash (HTTPS only); not fixable without breaking the one-liner UX.
+- `mktemp` files can remain if the process is killed mid-merge (no EXIT trap on every wrapper).
+- OpenSSH `< 9.0` exits 0 on Linux/macOS wrappers vs 2 for other skips; `enable-pqc-all` treats 0 without a status line as applied.
+- Multiple `Host *` blocks: only the first is patched (OpenSSH first-obtained-value).
+- Debian `openssl.cnf` layouts without `ssl_conf` wiring: appending `[system_default]` may have no effect.
+- `Get-HotFix` for KB5089573 can fail on some Win11 SKUs (WMI/DCOM); treated as a warning, not a hard gate.
+- Thunderbird `security.tls.version.min=3` still allows TLS 1.2 mail servers (intentional).
+- `chmod 700` on an existing `~/.ssh` does not change ownership; a pre-existing world-writable dir is only mode-tightened.
+- Windows sibling/Common downloads now use unique temp names; a crash before `finally` can still leave a `%TEMP%\\tmpXXXX` file.

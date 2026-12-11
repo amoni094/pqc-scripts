@@ -46,7 +46,8 @@ echo "$ver_line" >&2
 
 backend=""
 case "$ver_line" in
-  *OpenSSL*|*LibreSSL*) backend="openssl" ;;
+  *LibreSSL*) backend="libressl" ;;
+  *OpenSSL*) backend="openssl" ;;
   *GnuTLS*) backend="gnutls" ;;
   *) backend="other" ;;
 esac
@@ -54,6 +55,12 @@ esac
 if [[ "$backend" == "gnutls" ]]; then
   echo "GnuTLS backend — PQC group config via /etc/gnutls/config if supported; run gnutls-cli -l | grep -i kem to check" >&2
   status skipped "GnuTLS backend"
+  exit 2
+fi
+
+if [[ "$backend" == "libressl" ]]; then
+  echo "LibreSSL backend — X25519MLKEM768 groups are OpenSSL 3.5+ only. Skipping." >&2
+  status skipped "LibreSSL backend"
   exit 2
 fi
 
@@ -83,7 +90,7 @@ CURVES="curves = X25519MLKEM768:X25519:P-256"
 CURLRC="$(target_home)/.curlrc"
 OWNER="$(target_user)"
 
-if [[ -f "$CURLRC" ]] && grep -E '^[[:space:]]*curves[[:space:]]*=' "$CURLRC" | grep -q 'X25519MLKEM768'; then
+if [[ -f "$CURLRC" ]] && tr -d '\r' < "$CURLRC" | grep -E '^[[:space:]]*curves[[:space:]]*=' | grep -q 'X25519MLKEM768'; then
   echo "$CURLRC already sets curves to X25519MLKEM768." >&2
   status applied "already set in ~/.curlrc"
   exit 0
@@ -95,13 +102,24 @@ if [[ "$PQC_DRY_RUN" == "1" ]]; then
   exit 0
 fi
 
-tmp="$(mktemp "${TMPDIR:-/tmp}/pqc-curlrc.XXXXXX")"
-if [[ -f "$CURLRC" ]]; then
-  grep -E -v '^[[:space:]]*curves[[:space:]]*=' "$CURLRC" > "$tmp" || true
-else
-  : > "$tmp"
+if [[ -e "$CURLRC" || -L "$CURLRC" ]]; then
+  if [[ -L "$CURLRC" ]]; then echo "Refusing to write through symlink: $CURLRC" >&2; status failed "symlink ~/.curlrc"; exit 1; fi
+  if [[ ! -f "$CURLRC" ]]; then echo ".curlrc is not a regular file: $CURLRC" >&2; status failed "not a file"; exit 1; fi
 fi
-printf '%s\n' "$CURVES" >> "$tmp"
+
+tmp="$(mktemp "${TMPDIR:-/tmp}/pqc-curlrc.XXXXXX")" || exit 1
+if [[ -f "$CURLRC" ]]; then
+  tr -d '\r' < "$CURLRC" | grep -E -v '^[[:space:]]*curves[[:space:]]*=' > "$tmp" || true
+else
+  : > "$tmp" || { rm -f "$tmp"; exit 1; }
+fi
+printf '%s\n' "$CURVES" >> "$tmp" || { rm -f "$tmp"; exit 1; }
+if [[ -L "$CURLRC" || -d "$CURLRC" ]]; then
+  rm -f "$tmp"
+  echo "Refusing to replace non-regular file: $CURLRC" >&2
+  status failed "not a regular file"
+  exit 1
+fi
 mv -f "$tmp" "$CURLRC"
 chmod 600 "$CURLRC" 2>/dev/null || true
 if [[ "${EUID:-$(id -u)}" -eq 0 && "$OWNER" != "root" ]]; then

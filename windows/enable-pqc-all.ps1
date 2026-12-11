@@ -14,12 +14,16 @@ function Import-PqcCommon {
     $local = if ($here) { Join-Path $here 'lib\Common.ps1' } else { $null }
     if ($local -and (Test-Path -LiteralPath $local)) { . $local; return }
     $url = 'https://raw.githubusercontent.com/amoni094/pqc-scripts/main/windows/lib/Common.ps1'
-    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) 'pqc-Common.ps1'
-    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $tmp
-    if (-not (Test-Path -LiteralPath $tmp) -or (Get-Item -LiteralPath $tmp).Length -le 0) {
-        throw 'Fetched Common.ps1 was empty'
+    $tmp = [System.IO.Path]::GetTempFileName()
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $tmp
+        if (-not (Test-Path -LiteralPath $tmp) -or (Get-Item -LiteralPath $tmp).Length -le 0) {
+            throw 'Fetched Common.ps1 was empty'
+        }
+        . $tmp
+    } finally {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     }
-    . $tmp
 }
 
 Import-PqcCommon
@@ -39,29 +43,35 @@ function Invoke-PqcSiblingScript {
     elseif ($PSCommandPath) { $here = Split-Path -Parent $PSCommandPath }
     $local = if ($here) { Join-Path $here $Name } else { $null }
     $path = $null
+    $tmpDownload = $null
     if ($local -and (Test-Path -LiteralPath $local)) {
         $path = $local
     } else {
         $url = "https://raw.githubusercontent.com/amoni094/pqc-scripts/main/windows/$Name"
-        $path = Join-Path ([System.IO.Path]::GetTempPath()) $Name
-        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $path
+        $tmpDownload = [System.IO.Path]::GetTempFileName()
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $tmpDownload
+        $path = $tmpDownload
     }
-    $invokeArgs = @()
-    if ($script:PqcDryRun) { $invokeArgs += '-DryRun' }
-    $out = & $path @invokeArgs
-    $rc = $LASTEXITCODE
-    $last = $null
-    foreach ($line in @($out)) {
-        if ("$line" -match '^(applied|skipped|failed)\|') { $last = "$line" }
-    }
-    if ($last) {
-        $st, $detail = $last.Split('|', 2)
-        return @{ Status = $st; Detail = $detail }
-    }
-    switch ($rc) {
-        0 { return @{ Status = 'applied'; Detail = $Name } }
-        2 { return @{ Status = 'skipped'; Detail = $Name } }
-        default { return @{ Status = 'failed'; Detail = "$Name exit $rc" } }
+    try {
+        $invokeArgs = @()
+        if ($script:PqcDryRun) { $invokeArgs += '-DryRun' }
+        $out = & $path @invokeArgs
+        $rc = $LASTEXITCODE
+        $last = $null
+        foreach ($line in @($out)) {
+            if ("$line" -match '^(applied|skipped|failed)\|') { $last = "$line" }
+        }
+        if ($last) {
+            $st, $detail = $last.Split('|', 2)
+            return @{ Status = $st; Detail = $detail }
+        }
+        switch ($rc) {
+            0 { return @{ Status = 'applied'; Detail = $Name } }
+            2 { return @{ Status = 'skipped'; Detail = $Name } }
+            default { return @{ Status = 'failed'; Detail = "$Name exit $rc" } }
+        }
+    } finally {
+        if ($tmpDownload) { Remove-Item -LiteralPath $tmpDownload -Force -ErrorAction SilentlyContinue }
     }
 }
 

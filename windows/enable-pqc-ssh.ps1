@@ -66,8 +66,8 @@ function Ensure-SshDir {
     New-Item -ItemType Directory -Path $Dir -Force | Out-Null
     $user = "$env:USERDOMAIN\$env:USERNAME"
     if (-not $env:USERDOMAIN) { $user = $env:USERNAME }
-    icacls $Dir /inheritance:r | Out-Null
-    icacls $Dir /grant:r "${user}:(OI)(CI)F" | Out-Null
+    & icacls.exe $Dir '/inheritance:r' | Out-Null
+    & icacls.exe $Dir '/grant:r' "${user}:(OI)(CI)F" | Out-Null
 }
 
 function Test-KexAlready {
@@ -75,6 +75,7 @@ function Test-KexAlready {
     if (-not (Test-Path -LiteralPath $File)) { return $false }
     $lines = Get-Content -LiteralPath $File -ErrorAction SilentlyContinue
     foreach ($line in $lines) {
+        $line = "$line".TrimEnd("`r")
         if ($line -match '^\s*KexAlgorithms\s+' -and $line.Contains($kex)) { return $true }
     }
     return $false
@@ -92,12 +93,10 @@ function Set-SshKex {
         Write-Host "Dry-run: would set KexAlgorithms in $File"
         return
     }
+    $utf8 = New-Object System.Text.UTF8Encoding $false
     $kexLine = "    KexAlgorithms $kex"
     if (-not (Test-Path -LiteralPath $File)) {
-        @(
-            'Host *'
-            $kexLine
-        ) | Set-Content -LiteralPath $File -Encoding utf8
+        [System.IO.File]::WriteAllLines($File, [string[]]@('Host *', $kexLine), $utf8)
         Write-Host "Created $File"
         return
     }
@@ -107,6 +106,7 @@ function Set-SshKex {
     $have = $false
     $done = $false
     foreach ($line in $lines) {
+        $line = "$line".TrimEnd("`r")
         if ($line -match '^[Hh]ost\s+\*\s*$') {
             if (-not $done) { $inStar = $true }
             $out.Add($line)
@@ -140,7 +140,7 @@ function Set-SshKex {
         $out.Add('Host *')
         $out.Add($kexLine)
     }
-    $out | Set-Content -LiteralPath $File -Encoding utf8
+    [System.IO.File]::WriteAllLines($File, [string[]]$out.ToArray(), $utf8)
     Write-Host "Updated $File"
 }
 

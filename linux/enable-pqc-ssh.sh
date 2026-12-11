@@ -73,6 +73,10 @@ target_user() {
 
 ensure_ssh_dir() {
   local dir="$1" owner="$2"
+  if [[ -L "$dir" ]]; then
+    echo "Refusing symlink ssh dir: $dir" >&2
+    return 1
+  fi
   if [[ ! -d "$dir" ]]; then
     if [[ "$PQC_DRY_RUN" == "1" ]]; then
       echo "Dry-run: would mkdir -m 700 $dir" >&2
@@ -90,14 +94,18 @@ ensure_ssh_dir() {
 kex_already() {
   local file="$1"
   [[ -f "$file" ]] || return 1
-  grep -E '^[[:space:]]*KexAlgorithms[[:space:]]+' "$file" | grep -Fq "$KEX"
+  tr -d '\r' < "$file" | grep -E '^[[:space:]]*KexAlgorithms[[:space:]]+' | grep -Fq "$KEX"
 }
 
 patch_ssh_config() {
   local file="$1" owner="$2"
   local tmp dir
   dir="$(dirname "$file")"
-  ensure_ssh_dir "$dir" "$owner"
+  ensure_ssh_dir "$dir" "$owner" || return 1
+  if [[ -e "$file" || -L "$file" ]]; then
+    if [[ -L "$file" ]]; then echo "Refusing to write through symlink: $file" >&2; return 1; fi
+    if [[ ! -f "$file" ]]; then echo "ssh config is not a regular file: $file" >&2; return 1; fi
+  fi
   if kex_already "$file"; then
     echo "$file already has the desired KexAlgorithms." >&2
     return 0
@@ -106,12 +114,13 @@ patch_ssh_config() {
     echo "Dry-run: would set KexAlgorithms in $file" >&2
     return 0
   fi
-  tmp="$(mktemp "${TMPDIR:-/tmp}/pqc-ssh.XXXXXX")"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/pqc-ssh.XXXXXX")" || return 1
   if [[ ! -f "$file" ]]; then
-    printf 'Host *\n    KexAlgorithms %s\n' "$KEX" > "$tmp"
+    printf 'Host *\n    KexAlgorithms %s\n' "$KEX" > "$tmp" || { rm -f "$tmp"; return 1; }
   else
-    awk -v kex="$KEX" '
+    if ! awk -v kex="$KEX" '
       BEGIN { in_star=0; have=0; done=0 }
+      { sub(/\r$/, "") }
       /^[Hh]ost[[:space:]]+\*[[:space:]]*$/ {
         if (!done) in_star=1
         print
@@ -143,7 +152,21 @@ patch_ssh_config() {
           print "    KexAlgorithms " kex
         }
       }
-    ' "$file" > "$tmp"
+    ' "$file" > "$tmp"; then
+      rm -f "$tmp"
+      echo "Failed to patch $file" >&2
+      return 1
+    fi
+  fi
+  if [[ ! -s "$tmp" ]]; then
+    rm -f "$tmp"
+    echo "Refusing to replace $file with empty patch" >&2
+    return 1
+  fi
+  if [[ -L "$file" || -d "$file" ]]; then
+    rm -f "$tmp"
+    echo "Refusing to replace non-regular file: $file" >&2
+    return 1
   fi
   mv -f "$tmp" "$file"
   chmod 600 "$file" 2>/dev/null || true

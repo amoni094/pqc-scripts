@@ -64,12 +64,26 @@ PREF_BLOCK=$(printf '%s\n' \
   'user_pref("security.tls.version.min", 3);' \
   'user_pref("security.tls.version.max", 4);')
 
+pqc_replace_file() {
+  local src="$1" dest="$2"
+  if [[ -L "$dest" || -d "$dest" ]]; then
+    echo "Refusing to replace non-regular file: $dest" >&2
+    rm -f "$src"
+    return 1
+  fi
+  if ! mv -f "$src" "$dest"; then
+    echo "Failed to write $dest" >&2
+    rm -f "$src"
+    return 1
+  fi
+}
+
 pqc_merge_user_js() {
   local dest="$1" dir tmp trimmed owner
   dir="$(dirname "$dest")"
   if [[ ! -d "$dir" ]]; then echo "Profile directory missing: $dir" >&2; return 1; fi
   if [[ -L "$dir" ]]; then echo "Refusing symlink profile dir: $dir" >&2; return 1; fi
-  if [[ -e "$dest" ]]; then
+  if [[ -e "$dest" || -L "$dest" ]]; then
     if [[ -L "$dest" ]]; then echo "Refusing to write through symlink: $dest" >&2; return 1; fi
     if [[ ! -f "$dest" ]]; then echo "user.js path is not a regular file: $dest" >&2; return 1; fi
   fi
@@ -77,17 +91,25 @@ pqc_merge_user_js() {
     pqc_verbose "dry-run: would merge PQC prefs into $dest"
     return 0
   fi
-  tmp="$(mktemp "${TMPDIR:-/tmp}/pqc-userjs.XXXXXX")"
-  trimmed="$(mktemp "${TMPDIR:-/tmp}/pqc-userjs.XXXXXX")"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/pqc-userjs.XXXXXX")" || return 1
+  trimmed="$(mktemp "${TMPDIR:-/tmp}/pqc-userjs.XXXXXX")" || { rm -f "$tmp"; return 1; }
   if [[ -f "$dest" ]]; then
     grep -E -v "$PREF_RE" "$dest" > "$tmp" || true
   else
-    : > "$tmp"
+    : > "$tmp" || { rm -f "$tmp" "$trimmed"; return 1; }
   fi
-  awk 'BEGIN{c=0} {a[++c]=$0} END{while(c>0 && a[c] ~ /^[[:space:]]*$/) c--; for(i=1;i<=c;i++) print a[i]}' "$tmp" > "$trimmed"
-  printf '\n%s\n' "$PREF_BLOCK" >> "$trimmed"
-  mv -f "$trimmed" "$dest"
+  if ! awk 'BEGIN{c=0} {sub(/\r$/,""); a[++c]=$0} END{while(c>0 && a[c] ~ /^[[:space:]]*$/) c--; for(i=1;i<=c;i++) print a[i]}' "$tmp" > "$trimmed"; then
+    rm -f "$tmp" "$trimmed"
+    return 1
+  fi
+  if ! printf '\n%s\n' "$PREF_BLOCK" >> "$trimmed"; then
+    rm -f "$tmp" "$trimmed"
+    return 1
+  fi
   rm -f "$tmp"
+  if ! pqc_replace_file "$trimmed" "$dest"; then
+    return 1
+  fi
   chmod u+rw,go-w "$dest" 2>/dev/null || true
   owner="$(pqc_target_user)"
   if [[ "${EUID:-0}" -eq 0 && "$owner" != "root" ]]; then
@@ -113,6 +135,11 @@ pqc_parse_ini() {
   local is_rel=1 path="" is_default=0 leaf dir
   pqc_flush_ini() {
     if [[ -n "$path" ]]; then
+      case "$path" in
+        *../*|*/..|..|*\\..\\*|..) path="" ;;
+      esac
+    fi
+    if [[ -n "$path" ]]; then
       if [[ "$is_rel" -eq 1 ]]; then dir="$root/$path"; else dir="$path"; fi
       leaf="${dir##*/}"
       if [[ "$is_default" -eq 1 || "$leaf" == *.default-release || "$leaf" == *.default-esr || "$leaf" == *.default ]]; then
@@ -122,6 +149,7 @@ pqc_parse_ini() {
     is_rel=1; path=""; is_default=0
   }
   while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
     case "$line" in
       \[*) pqc_flush_ini ;;
       IsRelative=0*) is_rel=0 ;;
@@ -191,15 +219,15 @@ pqc_write_policy_json() {
     pqc_verbose "dry-run: would write policy $dest"
     return 0
   fi
-  mkdir -p "$dir"
-  if [[ -e "$dest" ]]; then
+  mkdir -p "$dir" || return 1
+  if [[ -e "$dest" || -L "$dest" ]]; then
     if [[ -L "$dest" ]]; then echo "Refusing to write through symlink: $dest" >&2; return 1; fi
     if [[ ! -f "$dest" ]]; then echo "Policy path is not a regular file: $dest" >&2; return 1; fi
   fi
-  local tmp
-  tmp="$(mktemp "${TMPDIR:-/tmp}/pqc-policy.XXXXXX")"
+  local tmp rc=0
+  tmp="$(mktemp "${TMPDIR:-/tmp}/pqc-policy.XXXXXX")" || return 1
   if command -v python3 >/dev/null 2>&1; then
-    python3 - "$dest" "$tmp" <<'PY'
+    python3 - "$dest" "$tmp" <<'PY' || rc=$?
 import json, os, sys
 src, dst = sys.argv[1], sys.argv[2]
 data = {}
@@ -216,9 +244,9 @@ with open(dst, "w", encoding="utf-8") as f:
 PY
   elif command -v jq >/dev/null 2>&1; then
     if [[ -s "$dest" ]]; then
-      jq '. + {"PostQuantumKeyAgreementEnabled": true}' "$dest" > "$tmp"
+      jq '. + {"PostQuantumKeyAgreementEnabled": true}' "$dest" > "$tmp" || rc=$?
     else
-      printf '%s\n' '{"PostQuantumKeyAgreementEnabled": true}' > "$tmp"
+      printf '%s\n' '{"PostQuantumKeyAgreementEnabled": true}' > "$tmp" || rc=$?
     fi
   else
     if [[ -s "$dest" ]]; then
@@ -226,10 +254,15 @@ PY
       rm -f "$tmp"
       return 1
     fi
-    printf '%s\n' '{"PostQuantumKeyAgreementEnabled": true}' > "$tmp"
+    printf '%s\n' '{"PostQuantumKeyAgreementEnabled": true}' > "$tmp" || rc=$?
   fi
-  chmod 0644 "$tmp"
-  mv -f "$tmp" "$dest"
+  if [[ "$rc" -ne 0 || ! -s "$tmp" ]]; then
+    echo "Failed to build policy JSON for $dest" >&2
+    rm -f "$tmp"
+    return 1
+  fi
+  chmod 0644 "$tmp" || { rm -f "$tmp"; return 1; }
+  pqc_replace_file "$tmp" "$dest"
 }
 
 # --- detect / apply ---
@@ -400,15 +433,7 @@ pqc_apply_chrome() {
     fi
     return 0
   fi
-  if [[ "${EUID:-1}" -ne 0 ]]; then
-    if [[ "$PQC_DRY_RUN" == "1" ]]; then
-      printf '%s\n' "applied|would set policy (needs root to actually write)"
-      return 0
-    fi
-    printf '%s\n' "failed|needs root to write /etc/opt/chrome/policies/managed"
-    return 0
-  fi
-  local ver_line="" major=""
+  local ver_line="" major="" extra=""
   if [[ -n "$bin" ]]; then
     ver_line="$("$bin" --version 2>/dev/null || true)"
     major="$(pqc_chrome_major "$ver_line")"
@@ -417,14 +442,22 @@ pqc_apply_chrome() {
     printf '%s\n' "failed|Chrome $major is older than 116; policy not written"
     return 0
   fi
+  [[ -n "$major" ]] && extra=" (v${major} detected)"
+  [[ "$fp" -eq 1 ]] && extra="${extra} + Flatpak listed (system policy may not apply to Flatpak Chrome)"
+  if [[ "${EUID:-1}" -ne 0 ]]; then
+    if [[ "$PQC_DRY_RUN" == "1" ]]; then
+      printf '%s\n' "applied|would set policy (needs root to actually write)${extra}"
+      return 0
+    fi
+    printf '%s\n' "failed|needs root to write /etc/opt/chrome/policies/managed"
+    return 0
+  fi
   if ! pqc_write_policy_json "/etc/opt/chrome/policies/managed/pqc.json"; then
     printf '%s\n' "failed|could not write Chrome policy JSON"
     return 0
   fi
-  local verb="set" extra=""
+  local verb="set"
   [[ "$PQC_DRY_RUN" == "1" ]] && verb="would set"
-  [[ -n "$major" ]] && extra=" (v${major} detected)"
-  [[ "$fp" -eq 1 ]] && extra="${extra} + Flatpak listed (system policy may not apply to Flatpak Chrome)"
   printf '%s\n' "applied|${verb} policy${extra}"
 }
 
@@ -446,26 +479,31 @@ pqc_apply_edge() {
     fi
     return 0
   fi
+  local ver_line="" major="" extra=""
+  if [[ -n "$bin" ]]; then
+    ver_line="$("$bin" --version 2>/dev/null || true)"
+    major="$(pqc_chrome_major "$ver_line")"
+  fi
+  if [[ -n "$major" && "$major" -lt 116 ]]; then
+    printf '%s\n' "failed|Edge $major is older than 116; policy not written"
+    return 0
+  fi
+  [[ -n "$major" ]] && extra=" (v${major} detected)"
+  [[ "$fp" -eq 1 ]] && extra="${extra} + Flatpak listed (system policy may not apply to Flatpak Edge)"
   if [[ "${EUID:-1}" -ne 0 ]]; then
     if [[ "$PQC_DRY_RUN" == "1" ]]; then
-      printf '%s\n' "applied|would set policy (needs root to actually write)"
+      printf '%s\n' "applied|would set policy (needs root to actually write)${extra}"
       return 0
     fi
     printf '%s\n' "failed|needs root to write /etc/opt/edge/policies/managed"
     return 0
   fi
-  local ver_line="" major=""
-  if [[ -n "$bin" ]]; then
-    ver_line="$("$bin" --version 2>/dev/null || true)"
-    major="$(pqc_chrome_major "$ver_line")"
-  fi
   if ! pqc_write_policy_json "/etc/opt/edge/policies/managed/pqc.json"; then
     printf '%s\n' "failed|could not write Edge policy JSON"
     return 0
   fi
-  local verb="set" extra=""
+  local verb="set"
   [[ "$PQC_DRY_RUN" == "1" ]] && verb="would set"
-  [[ -n "$major" ]] && extra=" (v${major} detected)"
   printf '%s\n' "applied|${verb} policy${extra}"
 }
 
